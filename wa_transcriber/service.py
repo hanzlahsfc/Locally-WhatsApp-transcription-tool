@@ -1,0 +1,250 @@
+"""Shared orchestration layer used by both the CLI and MCP server."""
+
+from __future__ import annotations
+
+import platform
+import sys
+from pathlib import Path
+
+from .cache import TranscriptCache
+from .timeparse import parse_user_timestamp
+from .transcriber import (
+    detect_available_backends,
+    find_ffmpeg,
+    transcribe_audio,
+)
+from .whatsapp_db import (
+    WhatsAppAccessError,
+    WhatsAppDatabaseNotFoundError,
+    WhatsAppStorage,
+    default_db_path,
+    default_media_root,
+)
+
+
+def doctor(
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+) -> dict:
+    """Check runtime environment, ffmpeg, local Whisper backends, and WhatsApp DB access."""
+    resolved_db = Path(db_path).expanduser() if db_path else default_db_path()
+    resolved_media = Path(media_root).expanduser() if media_root else default_media_root(resolved_db)
+    ffmpeg_path = find_ffmpeg()
+    backends = detect_available_backends()
+
+    db_status = "ok"
+    db_error: str | None = None
+    chat_count: int | None = None
+    storage = WhatsAppStorage(db_path=resolved_db, media_root=resolved_media)
+    try:
+        chats = storage.list_chats(limit=5)
+        chat_count = len(chats)
+    except WhatsAppAccessError as exc:
+        db_status = "permission_denied"
+        db_error = str(exc)
+    except WhatsAppDatabaseNotFoundError as exc:
+        db_status = "not_found"
+        db_error = str(exc)
+    except Exception as exc:
+        db_status = "error"
+        db_error = str(exc)
+
+    ready = bool(ffmpeg_path) and bool(backends) and db_status == "ok"
+    return {
+        "ready": ready,
+        "python_version": platform.python_version(),
+        "python_executable": sys.executable,
+        "architecture": platform.machine(),
+        "ffmpeg": ffmpeg_path,
+        "whisper_backends": backends,
+        "whatsapp_db_path": str(resolved_db),
+        "whatsapp_media_root": str(resolved_media),
+        "whatsapp_db_status": db_status,
+        "whatsapp_db_error": db_error,
+        "sample_chats_visible": chat_count,
+    }
+
+
+def list_chats(
+    query: str | None = None,
+    limit: int = 25,
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+) -> dict:
+    storage = WhatsAppStorage(db_path=db_path, media_root=media_root)
+    chats = storage.list_chats(query=query, limit=limit)
+    return {
+        "count": len(chats),
+        "chats": [c.to_dict() for c in chats],
+    }
+
+
+def find_voice_messages(
+    person: str | None = None,
+    timestamp: str | None = None,
+    tolerance_minutes: int = 15,
+    after: str | None = None,
+    before: str | None = None,
+    direction: str = "all",
+    limit: int = 20,
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+) -> dict:
+    storage = WhatsAppStorage(db_path=db_path, media_root=media_root)
+    target_dt = parse_user_timestamp(timestamp) if timestamp else None
+    after_dt = parse_user_timestamp(after) if after else None
+    before_dt = parse_user_timestamp(before) if before else None
+
+    matches, nearest = storage.find_voice_messages(
+        person=person,
+        target_time=target_dt,
+        tolerance_minutes=tolerance_minutes,
+        after=after_dt,
+        before=before_dt,
+        direction=direction,
+        limit=limit,
+    )
+    return {
+        "query": {
+            "person": person,
+            "timestamp": timestamp,
+            "parsed_timestamp": target_dt.isoformat() if target_dt else None,
+            "tolerance_minutes": tolerance_minutes,
+            "direction": direction,
+        },
+        "count": len(matches),
+        "messages": [m.to_dict() for m in matches],
+        "nearest_outside_window": [m.to_dict() for m in nearest],
+    }
+
+
+def transcribe_voice_message(
+    message_id: int | None = None,
+    person: str | None = None,
+    timestamp: str | None = None,
+    audio_file: str | None = None,
+    tolerance_minutes: int = 15,
+    direction: str = "incoming",
+    language: str | None = None,
+    task: str = "transcribe",
+    model: str | None = None,
+    backend: str | None = None,
+    use_cache: bool = True,
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+) -> dict:
+    cache = TranscriptCache()
+
+    if audio_file:
+        result = transcribe_audio(
+            audio_path=audio_file,
+            model=model,
+            language=language,
+            task=task,
+            backend=backend,
+            cache=cache,
+            use_cache=use_cache,
+        )
+        return {
+            "status": "ok",
+            "text": result.text,
+            "language": result.language,
+            "segments": result.segments,
+            "engine": result.engine,
+            "model": result.model,
+            "cached": result.cached,
+            "audio_sha256": result.audio_sha256,
+            "audio_file": str(Path(audio_file).expanduser()),
+            "message": None,
+            "other_nearby_messages": [],
+        }
+
+    storage = WhatsAppStorage(db_path=db_path, media_root=media_root)
+    nearby: list[dict] = []
+
+    if message_id is not None:
+        matched = storage.get_voice_message_by_id(int(message_id))
+        if matched is None:
+            return {
+                "status": "not_found",
+                "error": f"No voice message found with message_id={message_id}.",
+            }
+    elif person is not None or timestamp is not None:
+        target_dt = parse_user_timestamp(timestamp) if timestamp else None
+        matches, nearest = storage.find_voice_messages(
+            person=person,
+            target_time=target_dt,
+            tolerance_minutes=tolerance_minutes,
+            direction=direction,
+            limit=10,
+        )
+        # If user asked with default 'incoming' and none existed, check 'all' as a helpful fallback.
+        if not matches and not nearest and direction == "incoming":
+            matches, nearest = storage.find_voice_messages(
+                person=person,
+                target_time=target_dt,
+                tolerance_minutes=tolerance_minutes,
+                direction="all",
+                limit=10,
+            )
+
+        if not matches:
+            return {
+                "status": "not_found_in_window",
+                "error": (
+                    "No matching voice message found within "
+                    f"+/- {tolerance_minutes} minutes."
+                    if target_dt
+                    else "No matching voice message found."
+                ),
+                "query": {
+                    "person": person,
+                    "timestamp": timestamp,
+                    "parsed_timestamp": target_dt.isoformat() if target_dt else None,
+                    "tolerance_minutes": tolerance_minutes,
+                    "direction": direction,
+                },
+                "nearest_messages": [m.to_dict() for m in nearest],
+            }
+
+        matched = matches[0]
+        nearby = [m.to_dict() for m in matches[1:5]]
+    else:
+        raise ValueError(
+            "Provide at least one selector: message_id, person/timestamp, or audio_file."
+        )
+
+    if not matched.downloaded or not matched.resolved_audio_path:
+        return {
+            "status": "audio_not_downloaded",
+            "error": (
+                "The voice message record exists in WhatsApp Desktop's database, "
+                "but its audio file has not been downloaded to disk yet. "
+                "Open the chat in WhatsApp Desktop (no need to press play) or enable "
+                "WhatsApp Settings -> Storage and Data -> Auto-Download Audio."
+            ),
+            "message": matched.to_dict(),
+            "other_nearby_messages": nearby,
+        }
+
+    result = transcribe_audio(
+        audio_path=matched.resolved_audio_path,
+        model=model,
+        language=language,
+        task=task,
+        backend=backend,
+        cache=cache,
+        use_cache=use_cache,
+    )
+    return {
+        "status": "ok",
+        "text": result.text,
+        "language": result.language,
+        "segments": result.segments,
+        "engine": result.engine,
+        "model": result.model,
+        "cached": result.cached,
+        "audio_sha256": result.audio_sha256,
+        "message": matched.to_dict(),
+        "other_nearby_messages": nearby,
+    }

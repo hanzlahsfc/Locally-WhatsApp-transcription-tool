@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [[ -x "$ROOT/.venv/bin/python3" ]]; then
+  PYTHON="$ROOT/.venv/bin/python3"
+elif [[ -x "/opt/homebrew/opt/python@3.12/bin/python3.12" ]]; then
+  PYTHON="/opt/homebrew/opt/python@3.12/bin/python3.12"
+else
+  PYTHON="python3"
+fi
+
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PYTHON" -m wa_transcriber.mcp_server "$@"

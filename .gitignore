@@ -1,0 +1,14 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.DS_Store
+*.sqlite
+*.db
+*.opus
+*.ogg
+*.wav
+*.m4a

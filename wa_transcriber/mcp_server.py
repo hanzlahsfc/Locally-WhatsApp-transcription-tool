@@ -1,0 +1,291 @@
+"""Zero-dependency MCP stdio JSON-RPC 2.0 server for WhatsApp voice transcription."""
+
+from __future__ import annotations
+
+import json
+import sys
+import traceback
+from typing import Any
+
+from . import __version__, service
+
+DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "list_chats",
+        "description": (
+            "List WhatsApp chats from WhatsApp Desktop on Mac (optionally filtered by name or phone number), "
+            "showing how many voice messages each chat has."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Optional contact name, group name, or phone number substring.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of chats to return (default 25).",
+                    "default": 25,
+                },
+            },
+        },
+    },
+    {
+        "name": "find_voice_messages",
+        "description": (
+            "Search WhatsApp Desktop voice messages by person (name/phone/group), timestamp, or date range. "
+            "Returns message_id, sender, local timestamp, duration, and whether the audio file is downloaded on disk."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "person": {
+                    "type": "string",
+                    "description": "Contact name, group name, or phone number.",
+                },
+                "timestamp": {
+                    "type": "string",
+                    "description": (
+                        "Approximate date/time, e.g. '2026-12-04 15:30', 'today 3:15pm', "
+                        "'yesterday 14:00', or '15:30'."
+                    ),
+                },
+                "tolerance_minutes": {
+                    "type": "integer",
+                    "description": "Search window (+/- minutes) around timestamp (default 15).",
+                    "default": 15,
+                },
+                "after": {
+                    "type": "string",
+                    "description": "Only return voice messages at or after this time.",
+                },
+                "before": {
+                    "type": "string",
+                    "description": "Only return voice messages at or before this time.",
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["all", "incoming", "outgoing"],
+                    "description": "Filter by incoming, outgoing, or all (default 'all').",
+                    "default": "all",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum messages to return (default 20).",
+                    "default": 20,
+                },
+            },
+        },
+    },
+    {
+        "name": "transcribe_voice_message",
+        "description": (
+            "Transcribe a WhatsApp voice message offline into text without playing any audio. "
+            "Lookup by message_id, by person + timestamp, or directly by audio_file path."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message_id": {
+                    "type": "integer",
+                    "description": "Exact message_id returned by find_voice_messages.",
+                },
+                "person": {
+                    "type": "string",
+                    "description": "Sender/chat name or phone number (e.g. 'Ali' or '+15551234567').",
+                },
+                "timestamp": {
+                    "type": "string",
+                    "description": (
+                        "Approximate timestamp of the voice message, e.g. '2026-12-04 3:15 PM', "
+                        "'today 15:15', or '15:15'."
+                    ),
+                },
+                "tolerance_minutes": {
+                    "type": "integer",
+                    "description": "Match window (+/- minutes) around timestamp (default 15).",
+                    "default": 15,
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["incoming", "outgoing", "all"],
+                    "description": "Direction filter when searching by person/timestamp (default 'incoming').",
+                    "default": "incoming",
+                },
+                "audio_file": {
+                    "type": "string",
+                    "description": "Optional direct path to an exported .opus/.ogg/.m4a audio file.",
+                },
+                "language": {
+                    "type": "string",
+                    "description": "Optional ISO language code (e.g. 'en', 'ur', 'es'). Auto-detected if omitted.",
+                },
+                "task": {
+                    "type": "string",
+                    "enum": ["transcribe", "translate"],
+                    "description": "'transcribe' in original language (default) or 'translate' to English.",
+                    "default": "transcribe",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Optional Whisper model name (e.g. 'base', 'small', 'large-v3-turbo').",
+                },
+                "use_cache": {
+                    "type": "boolean",
+                    "description": "Reuse cached local transcripts when available (default true).",
+                    "default": True,
+                },
+            },
+        },
+    },
+    {
+        "name": "check_setup",
+        "description": (
+            "Check whether ffmpeg, a local Whisper transcription engine, and WhatsApp Desktop storage "
+            "are properly configured and readable on this Mac."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+]
+
+
+def _write_message(payload: dict[str, Any]) -> None:
+    line = json.dumps(payload, ensure_ascii=False)
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def _error_response(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    if name == "check_setup":
+        return service.doctor()
+    if name == "list_chats":
+        return service.list_chats(
+            query=args.get("query"),
+            limit=int(args.get("limit", 25)),
+        )
+    if name == "find_voice_messages":
+        return service.find_voice_messages(
+            person=args.get("person"),
+            timestamp=args.get("timestamp"),
+            tolerance_minutes=int(args.get("tolerance_minutes", 15)),
+            after=args.get("after"),
+            before=args.get("before"),
+            direction=str(args.get("direction", "all")),
+            limit=int(args.get("limit", 20)),
+        )
+    if name == "transcribe_voice_message":
+        return service.transcribe_voice_message(
+            message_id=args.get("message_id"),
+            person=args.get("person"),
+            timestamp=args.get("timestamp"),
+            audio_file=args.get("audio_file"),
+            tolerance_minutes=int(args.get("tolerance_minutes", 15)),
+            direction=str(args.get("direction", "incoming")),
+            language=args.get("language"),
+            task=str(args.get("task", "transcribe")),
+            model=args.get("model"),
+            use_cache=bool(args.get("use_cache", True)),
+        )
+    raise ValueError(f"Unknown tool: {name}")
+
+
+def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
+    method = req.get("method")
+    req_id = req.get("id")
+    params = req.get("params") or {}
+
+    # Notifications have no 'id' and must not elicit a response.
+    if req_id is None:
+        return None
+
+    if method == "initialize":
+        client_version = params.get("protocolVersion") or DEFAULT_PROTOCOL_VERSION
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": client_version,
+                "capabilities": {"tools": {}},
+                "serverInfo": {
+                    "name": "whatsapp-voice-transcriber",
+                    "version": __version__,
+                },
+            },
+        }
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+
+    if method == "tools/call":
+        tool_name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if not isinstance(tool_name, str) or not isinstance(arguments, dict):
+            return _error_response(req_id, -32602, "Invalid params for tools/call")
+        try:
+            result = _dispatch_tool(tool_name, arguments)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(result, indent=2, ensure_ascii=False),
+                        }
+                    ],
+                    "isError": False,
+                },
+            }
+        except Exception as exc:
+            sys.stderr.write(f"[mcp tool error] {tool_name}: {exc}\n")
+            traceback.print_exc(file=sys.stderr)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": str(exc)}],
+                    "isError": True,
+                },
+            }
+
+    return _error_response(req_id, -32601, f"Method not found: {method}")
+
+
+def main() -> int:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _write_message(_error_response(None, -32700, f"Parse error: {exc}"))
+            continue
+        if not isinstance(req, dict):
+            _write_message(_error_response(None, -32600, "Invalid Request"))
+            continue
+        response = handle_request(req)
+        if response is not None:
+            _write_message(response)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

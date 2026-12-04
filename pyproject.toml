@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "whatsapp-voice-transcriber"
+version = "0.1.0"
+description = "Free, 100% offline macOS WhatsApp Desktop voice message transcriber with CLI and MCP server."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+mlx = ["mlx-whisper>=0.4.0"]
+faster = ["faster-whisper>=1.0.0"]
+openai-whisper = ["openai-whisper>=20231117"]
+
+[project.scripts]
+wa-transcribe = "wa_transcriber.cli:main"
+wa-transcribe-mcp = "wa_transcriber.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["wa_transcriber*"]
