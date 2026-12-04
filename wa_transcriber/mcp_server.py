@@ -15,8 +15,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_chats",
         "description": (
-            "List WhatsApp chats from WhatsApp Desktop on Mac (optionally filtered by name or phone number), "
-            "showing how many voice messages each chat has."
+            "List WhatsApp chats on Mac (ChatStorage.sqlite) or audio folders on Windows (shared\\transfers), "
+            "optionally filtered by name, folder, or phone number."
         ),
         "inputSchema": {
             "type": "object",
@@ -145,7 +145,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "check_setup",
         "description": (
             "Check whether ffmpeg, a local Whisper transcription engine, and WhatsApp Desktop storage "
-            "are properly configured and readable on this Mac."
+            "are properly configured and readable on this Mac or Windows PC."
         ),
         "inputSchema": {
             "type": "object",
@@ -268,7 +268,18 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
     return _error_response(req_id, -32601, f"Method not found: {method}")
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _ensure_utf8_stdio()
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

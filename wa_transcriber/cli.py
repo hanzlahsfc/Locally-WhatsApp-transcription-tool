@@ -9,6 +9,16 @@ import sys
 from . import service
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _print_json(data: dict) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False))
 
@@ -16,10 +26,15 @@ def _print_json(data: dict) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wa-transcribe",
-        description="Free, offline macOS WhatsApp Desktop voice message finder and transcriber (no playback).",
+        description="Free, offline WhatsApp Desktop voice message finder and transcriber for macOS and Windows (no playback).",
     )
     parser.add_argument("--db", dest="db_path", help="Override path to ChatStorage.sqlite")
     parser.add_argument("--media-root", dest="media_root", help="Override WhatsApp media root directory")
+    parser.add_argument(
+        "--transfers-dir",
+        dest="transfers_dir",
+        help="Override Windows WhatsApp shared\\transfers audio directory",
+    )
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -59,22 +74,46 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
     try:
         if args.command == "doctor":
-            res = service.doctor(db_path=args.db_path, media_root=args.media_root)
+            res = service.doctor(
+                db_path=args.db_path,
+                media_root=args.media_root,
+                transfers_dir=args.transfers_dir,
+            )
             if args.json:
                 _print_json(res)
             else:
+                ffmpeg_hint = (
+                    "MISSING (winget install Gyan.FFmpeg)"
+                    if res.get("platform") == "Windows"
+                    else "MISSING (brew install ffmpeg)"
+                )
+                setup_hint = (
+                    "NONE (run .\\setup.ps1)"
+                    if res.get("platform") == "Windows"
+                    else "NONE (run ./setup.sh)"
+                )
                 print(f"Ready:              {res['ready']}")
-                print(f"Python:             {res['python_version']} ({res['architecture']})")
-                print(f"ffmpeg:             {res['ffmpeg'] or 'MISSING (brew install ffmpeg)'}")
-                print(f"Whisper backends:   {', '.join(res['whisper_backends']) or 'NONE (run ./setup.sh)'}")
-                print(f"WhatsApp DB:        {res['whatsapp_db_path']} [{res['whatsapp_db_status']}]")
+                print(f"Platform:           {res['platform']} ({res['architecture']})")
+                print(f"Storage mode:       {res['storage_mode']}")
+                print(f"Python:             {res['python_version']}")
+                print(f"ffmpeg:             {res['ffmpeg'] or ffmpeg_hint}")
+                print(f"Whisper backends:   {', '.join(res['whisper_backends']) or setup_hint}")
+                if res["storage_mode"] == "windows_transfers":
+                    print(
+                        f"Transfers dir:      {res['whatsapp_transfers_dir']} [{res['whatsapp_db_status']}]"
+                    )
+                else:
+                    print(
+                        f"WhatsApp DB:        {res['whatsapp_db_path']} [{res['whatsapp_db_status']}]"
+                    )
                 if res["whatsapp_db_error"]:
-                    print(f"\nDB Note:\n{res['whatsapp_db_error']}")
+                    print(f"\nStorage Note:\n{res['whatsapp_db_error']}")
             return 0
 
         if args.command == "chats":
@@ -83,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
                 limit=args.limit,
                 db_path=args.db_path,
                 media_root=args.media_root,
+                transfers_dir=args.transfers_dir,
             )
             if args.json:
                 _print_json(res)
@@ -107,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
                 limit=args.limit,
                 db_path=args.db_path,
                 media_root=args.media_root,
+                transfers_dir=args.transfers_dir,
             )
             if args.json:
                 _print_json(res)
@@ -145,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
                 use_cache=not args.no_cache,
                 db_path=args.db_path,
                 media_root=args.media_root,
+                transfers_dir=args.transfers_dir,
             )
             if args.json:
                 _print_json(res)

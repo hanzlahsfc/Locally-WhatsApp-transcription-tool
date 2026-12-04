@@ -15,6 +15,10 @@ def default_cache_dir() -> Path:
     env_dir = os.environ.get("WA_TRANSCRIBER_CACHE_DIR")
     if env_dir:
         return Path(env_dir).expanduser()
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "whatsapp-voice-transcriber" / "cache"
     return Path.home() / ".cache" / "whatsapp-voice-transcriber"
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 import sys
 from pathlib import Path
@@ -20,45 +21,83 @@ from .whatsapp_db import (
     default_db_path,
     default_media_root,
 )
+from .windows_transfers import (
+    WindowsTransfersNotFoundError,
+    WindowsTransfersStorage,
+)
+
+
+def _resolve_storage(
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
+) -> tuple[str, WhatsAppStorage | WindowsTransfersStorage]:
+    if db_path or os.environ.get("WHATSAPP_DB_PATH"):
+        return "sqlite", WhatsAppStorage(db_path=db_path, media_root=media_root)
+    if transfers_dir or os.environ.get("WHATSAPP_TRANSFERS_DIR"):
+        return "windows_transfers", WindowsTransfersStorage(transfers_dir=transfers_dir)
+    if platform.system() == "Windows":
+        return "windows_transfers", WindowsTransfersStorage()
+    return "sqlite", WhatsAppStorage(db_path=db_path, media_root=media_root)
 
 
 def doctor(
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
 ) -> dict:
-    """Check runtime environment, ffmpeg, local Whisper backends, and WhatsApp DB access."""
-    resolved_db = Path(db_path).expanduser() if db_path else default_db_path()
-    resolved_media = Path(media_root).expanduser() if media_root else default_media_root(resolved_db)
+    """Check runtime environment, ffmpeg, local Whisper backends, and WhatsApp storage access."""
+    mode, storage = _resolve_storage(
+        db_path=db_path,
+        media_root=media_root,
+        transfers_dir=transfers_dir,
+    )
     ffmpeg_path = find_ffmpeg()
     backends = detect_available_backends()
 
     db_status = "ok"
     db_error: str | None = None
     chat_count: int | None = None
-    storage = WhatsAppStorage(db_path=resolved_db, media_root=resolved_media)
     try:
         chats = storage.list_chats(limit=5)
         chat_count = len(chats)
     except WhatsAppAccessError as exc:
         db_status = "permission_denied"
         db_error = str(exc)
-    except WhatsAppDatabaseNotFoundError as exc:
+    except (WhatsAppDatabaseNotFoundError, WindowsTransfersNotFoundError) as exc:
         db_status = "not_found"
+        db_error = str(exc)
+    except PermissionError as exc:
+        db_status = "permission_denied"
         db_error = str(exc)
     except Exception as exc:
         db_status = "error"
         db_error = str(exc)
 
     ready = bool(ffmpeg_path) and bool(backends) and db_status == "ok"
+    if isinstance(storage, WindowsTransfersStorage):
+        resolved_db_str: str | None = None
+        resolved_media_str: str | None = None
+        resolved_transfers_str: str | None = str(storage.transfers_dir) if storage.transfers_dir else None
+    else:
+        resolved_db = Path(db_path).expanduser() if db_path else default_db_path()
+        resolved_media = Path(media_root).expanduser() if media_root else default_media_root(resolved_db)
+        resolved_db_str = str(resolved_db)
+        resolved_media_str = str(resolved_media)
+        resolved_transfers_str = None
+
     return {
         "ready": ready,
+        "platform": platform.system(),
+        "storage_mode": mode,
         "python_version": platform.python_version(),
         "python_executable": sys.executable,
         "architecture": platform.machine(),
         "ffmpeg": ffmpeg_path,
         "whisper_backends": backends,
-        "whatsapp_db_path": str(resolved_db),
-        "whatsapp_media_root": str(resolved_media),
+        "whatsapp_db_path": resolved_db_str,
+        "whatsapp_media_root": resolved_media_str,
+        "whatsapp_transfers_dir": resolved_transfers_str,
         "whatsapp_db_status": db_status,
         "whatsapp_db_error": db_error,
         "sample_chats_visible": chat_count,
@@ -70,8 +109,9 @@ def list_chats(
     limit: int = 25,
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
 ) -> dict:
-    storage = WhatsAppStorage(db_path=db_path, media_root=media_root)
+    _, storage = _resolve_storage(db_path=db_path, media_root=media_root, transfers_dir=transfers_dir)
     chats = storage.list_chats(query=query, limit=limit)
     return {
         "count": len(chats),
@@ -89,8 +129,9 @@ def find_voice_messages(
     limit: int = 20,
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
 ) -> dict:
-    storage = WhatsAppStorage(db_path=db_path, media_root=media_root)
+    _, storage = _resolve_storage(db_path=db_path, media_root=media_root, transfers_dir=transfers_dir)
     target_dt = parse_user_timestamp(timestamp) if timestamp else None
     after_dt = parse_user_timestamp(after) if after else None
     before_dt = parse_user_timestamp(before) if before else None
@@ -132,6 +173,7 @@ def transcribe_voice_message(
     use_cache: bool = True,
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
 ) -> dict:
     cache = TranscriptCache()
 
@@ -159,7 +201,7 @@ def transcribe_voice_message(
             "other_nearby_messages": [],
         }
 
-    storage = WhatsAppStorage(db_path=db_path, media_root=media_root)
+    _, storage = _resolve_storage(db_path=db_path, media_root=media_root, transfers_dir=transfers_dir)
     nearby: list[dict] = []
 
     if message_id is not None:

@@ -29,7 +29,7 @@ _MLX_MODEL_ALIASES = {
 
 DEFAULT_MODELS = {
     "mlx-whisper": "mlx-community/whisper-large-v3-turbo-q4",
-    "faster-whisper": "large-v3-turbo",
+    "faster-whisper": "turbo",
     "openai-whisper": "turbo",
     "whisper-cpp": "ggml-large-v3-turbo.bin",
     "mock": "mock-whisper",
@@ -64,11 +64,17 @@ class TranscriptionResult:
 
 def find_ffmpeg() -> str | None:
     """Locate ffmpeg executable without touching stdin/stdout."""
-    for cand in (
+    candidates: list[str | None] = [
         shutil.which("ffmpeg"),
         "/opt/homebrew/bin/ffmpeg",
         "/usr/local/bin/ffmpeg",
-    ):
+    ]
+    if os.name == "nt":
+        candidates.append(r"C:\ffmpeg\bin\ffmpeg.exe")
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            candidates.append(str(Path(local_app_data) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe"))
+    for cand in candidates:
         if cand and Path(cand).is_file():
             return cand
     return None
@@ -78,8 +84,11 @@ def convert_to_wav_16k_mono(input_path: Path, output_path: Path) -> Path:
     """Decode an audio file directly to 16kHz mono PCM WAV with zero audio playback."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
+        install_hint = (
+            "winget install Gyan.FFmpeg" if os.name == "nt" else "brew install ffmpeg"
+        )
         raise FFmpegNotFoundError(
-            "ffmpeg not found. Install it on macOS with: brew install ffmpeg"
+            f"ffmpeg not found. Install it with: {install_hint}"
         )
     if not input_path.is_file():
         raise TranscriberError(f"Audio file not found: '{input_path}'")
@@ -145,10 +154,14 @@ def _resolve_backend_and_model(
         available = detect_available_backends()
         if not available:
             project_root = Path(__file__).resolve().parent.parent
+            if os.name == "nt":
+                setup_cmd = str(project_root / "setup.ps1")
+                hint = f"Run '.\\setup.ps1' (at '{setup_cmd}') to install faster-whisper into a local virtualenv."
+            else:
+                setup_cmd = str(project_root / "setup.sh")
+                hint = f"Run '{setup_cmd}' to install mlx-whisper (Apple Silicon) or faster-whisper into a local virtualenv."
             raise TranscriberNotInstalledError(
-                "No local Whisper transcription backend is installed.\n"
-                f"Run '{project_root / 'setup.sh'}' to install mlx-whisper (Apple Silicon) "
-                "or faster-whisper into a local virtualenv."
+                f"No local Whisper transcription backend is installed.\n{hint}"
             )
         chosen_backend = available[0]
 
@@ -196,7 +209,12 @@ def _run_faster_whisper(wav_path: Path, model: str, language: str | None, task: 
 
     with contextlib.redirect_stdout(sys.stderr):
         fw_model = WhisperModel(model, device="auto", compute_type="default")
-        seg_iter, info = fw_model.transcribe(str(wav_path), language=language, task=task)
+        seg_iter, info = fw_model.transcribe(
+            str(wav_path),
+            language=language,
+            task=task,
+            condition_on_previous_text=False,
+        )
         segments: list[dict] = []
         texts: list[str] = []
         for s in seg_iter:
