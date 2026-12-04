@@ -1,23 +1,24 @@
 # WhatsApp Voice Message Transcriber (macOS & Windows)
 
-A **free, 100% offline** tool for **macOS** and **Windows** that reads WhatsApp Desktop's local storage directly from disk and transcribes voice messages into text for your AI model — **with zero audio playback**.
+A **free, 100% offline transcription** tool for **macOS** and **Windows** that lets your AI model look up WhatsApp chats/groups (e.g., *"in the Zoujj group, find all voice messages today and transcribe them"*) and transcribe voice notes into text — **with zero audio playback**.
 
 It provides:
-- An **MCP Server** (`bin/wa-transcribe-mcp` on Mac, `bin\wa-transcribe-mcp.cmd` on Windows) so AI assistants (Antigravity, Claude Desktop, Cursor, etc.) can look up and transcribe voice notes on demand.
+- An **MCP Server** (`bin/wa-transcribe-mcp` on Mac, `bin\wa-transcribe-mcp.cmd` on Windows) so AI assistants (Antigravity, Claude Desktop, Cursor, etc.) can search chats, groups, timestamps, and transcribe voice notes on demand.
 - A **CLI** (`bin/wa-transcribe` on Mac, `bin\wa-transcribe.cmd` on Windows) for terminal usage and scripts.
+- A **Zero-CGO Companion Bridge** (`bin\wa-bridge.cmd`) for Windows (optional on Mac) so Windows users with the encrypted WebView2 WhatsApp Desktop build get **full macOS parity**: group/contact names, timestamps, and automatic silent voice-note download.
 
 ---
 
 ## macOS vs. Windows Support
 
-| Feature | macOS (Apple Silicon / Intel) | Windows 10 / 11 (Microsoft Store WhatsApp) |
+| Feature | macOS (Apple Silicon / Intel) | Windows 10 / 11 (Full Parity via Bridge) |
 | :--- | :--- | :--- |
-| **Local WhatsApp source** | Unencrypted `ChatStorage.sqlite` + `.opus` media | Unencrypted `.opus`/`.ogg`/`.m4a` files in `%LOCALAPPDATA%\Packages\5319275A.WhatsAppDesktop_*\LocalState\shared\transfers\` |
-| **Lookup by** | Contact/group name, phone number, direction, and timestamp | Timestamp, date range, folder name (e.g., `2026-12` or exported chat folders), or filename |
+| **Local WhatsApp source** | Reads macOS WhatsApp Desktop's unencrypted `ChatStorage.sqlite` + `.opus` media directly | Built-in **Companion Bridge** (`.\bin\wa-bridge.cmd`, pure Node.js — no C++/MinGW compiler) links once via QR code |
+| **Lookup by** | Contact/group name, phone number, direction, and timestamp | Contact/group name, phone number, direction, and timestamp |
+| **Voice download** | Automatic via WhatsApp Desktop | Automatic & silent on demand (no playback or manual Save As needed) |
 | **Whisper engine** | `mlx-whisper` (Apple Metal GPU) / `faster-whisper` (Intel) | `faster-whisper` (`turbo` model, local CPU or NVIDIA CUDA GPU) |
-| **Audio playback needed?** | **No** (enable Auto-Download → Audio) | **No** (enable Auto-Download → Audio) |
 
-> **Why Windows uses `shared\transfers\` instead of `messages.db`:** On Windows, WhatsApp Desktop encrypts `messages.db`, while downloaded voice notes sit unencrypted under `LocalState\shared\transfers\`. You can also export chats from WhatsApp into subfolders (e.g., `Ali Khan\`) and pass `--transfers-dir`, or pass `--db` to read an unencrypted iOS/macOS `ChatStorage.sqlite` backup on Windows.
+*(Optional Windows fallback: if you prefer not to link a companion device, `--transfers-dir` / `WHATSAPP_TRANSFERS_DIR` can scan an exported audio folder or legacy `shared\transfers` directory, and `--audio-file` works everywhere.)*
 
 ---
 
@@ -32,18 +33,24 @@ brew install ffmpeg   # if not already installed
 ```
 
 ### Windows (PowerShell)
-Requires Python 3.10+ (`winget install Python.Python.3.12`) and `ffmpeg`:
+Requires Python 3.10+, Node.js LTS (for the companion bridge), and `ffmpeg`:
 ```powershell
 git clone https://github.com/hanzlahsfc/Locally-WhatsApp-transcription-tool.git
 cd Locally-WhatsApp-transcription-tool
-winget install Gyan.FFmpeg
+winget install Python.Python.3.12 Gyan.FFmpeg OpenJS.NodeJS.LTS
 .\setup.ps1
 ```
 *(If PowerShell blocks script execution, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` first.)*
 
+Then link your WhatsApp once (keep this terminal open whenever you want new voice notes downloaded automatically):
+```powershell
+.\bin\wa-bridge.cmd
+```
+Scan the QR code in **WhatsApp on your phone → Linked Devices → Link a Device**. Your chats, group names, and voice notes will sync automatically into `%LOCALAPPDATA%\whatsapp-voice-transcriber\bridge\`.
+
 ---
 
-## 2. Permissions & Auto-Download (No Playback Needed)
+## 2. Permissions & Auto-Download (macOS)
 
 ### macOS: Grant Full Disk Access (One-Time)
 macOS protects `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/`. If `doctor` reports `permission_denied`:
@@ -51,14 +58,14 @@ macOS protects `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/`.
 2. Click **`+`** and add **Antigravity** (and **Terminal** if using the CLI), then toggle it **On**.
 3. Quit and reopen the app.
 
-### Both macOS & Windows: Auto-Download Audio
+### macOS Auto-Download Audio
 In **WhatsApp Desktop → Settings → Storage and Data → Auto-Download**, enable **Audio** so incoming voice notes save to disk automatically without playing them.
 
 ---
 
 ## 3. Connect to Your AI Model (MCP Configuration)
 
-Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_config.json` or `%USERPROFILE%\.gemini\config\mcp_config.json`; Claude Desktop: `claude_desktop_config.json`; Cursor: `mcp.json`):
+Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_config.json` or `C:\Users\<You>\.gemini\config\mcp_config.json`; Claude Desktop: `claude_desktop_config.json`; Cursor: `mcp.json`):
 
 ### macOS
 ```json
@@ -85,8 +92,8 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 ```
 
 ### Example Prompts for Your AI Model
-- *"Transcribe the voice message Ali sent me around 3:15 PM today."* *(macOS, or Windows with named chat folders)*
-- *"Find all voice notes from today between 2:00 PM and 4:00 PM and transcribe them."* *(macOS & Windows)*
+- *"In the Zoujj group, find all voice messages from today and transcribe them in Hinglish."*
+- *"Transcribe the voice message Ali sent me around 3:15 PM today."*
 - *"Translate the Urdu voice message from 2026-12-04 22:12 into English."*
 
 ---
@@ -96,8 +103,8 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 ### macOS
 ```bash
 ./bin/wa-transcribe doctor
-./bin/wa-transcribe chats --query "Ali"
-./bin/wa-transcribe find --person "Ali" --timestamp "today 3:15pm"
+./bin/wa-transcribe chats --query "Zoujj"
+./bin/wa-transcribe find --person "Zoujj" --after "today 00:00"
 ./bin/wa-transcribe transcribe --person "Ali" --timestamp "today 3:15pm"
 ./bin/wa-transcribe transcribe --message-id 42 --language ur --json
 ```
@@ -105,8 +112,8 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 ### Windows (PowerShell / CMD)
 ```powershell
 .\bin\wa-transcribe.cmd doctor
-.\bin\wa-transcribe.cmd chats
-.\bin\wa-transcribe.cmd find --timestamp "today 3:15pm"
-.\bin\wa-transcribe.cmd transcribe --timestamp "today 3:15pm"
+.\bin\wa-transcribe.cmd chats --query "Zoujj"
+.\bin\wa-transcribe.cmd find --person "Zoujj" --after "today 00:00"
+.\bin\wa-transcribe.cmd transcribe --person "Ali" --timestamp "today 3:15pm"
 .\bin\wa-transcribe.cmd transcribe --message-id 12345678 --language ur --json
 ```

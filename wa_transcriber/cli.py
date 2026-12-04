@@ -35,6 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="transfers_dir",
         help="Override Windows WhatsApp shared\\transfers audio directory",
     )
+    parser.add_argument(
+        "--bridge-dir",
+        dest="bridge_dir",
+        help="Override WhatsApp companion bridge data directory",
+    )
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -84,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
                 db_path=args.db_path,
                 media_root=args.media_root,
                 transfers_dir=args.transfers_dir,
+                bridge_dir=args.bridge_dir,
             )
             if args.json:
                 _print_json(res)
@@ -108,6 +114,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(
                         f"Transfers dir:      {res['whatsapp_transfers_dir']} [{res['whatsapp_db_status']}]"
                     )
+                elif res["storage_mode"] == "bridge":
+                    print(
+                        f"Bridge dir:         {res['whatsapp_bridge_dir']} [{res['whatsapp_db_status']}]"
+                    )
+                    print(
+                        f"Bridge online:      {res['whatsapp_bridge_online']} ({res['whatsapp_bridge_url']})"
+                    )
                 else:
                     print(
                         f"WhatsApp DB:        {res['whatsapp_db_path']} [{res['whatsapp_db_status']}]"
@@ -123,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                 db_path=args.db_path,
                 media_root=args.media_root,
                 transfers_dir=args.transfers_dir,
+                bridge_dir=args.bridge_dir,
             )
             if args.json:
                 _print_json(res)
@@ -148,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
                 db_path=args.db_path,
                 media_root=args.media_root,
                 transfers_dir=args.transfers_dir,
+                bridge_dir=args.bridge_dir,
             )
             if args.json:
                 _print_json(res)
@@ -187,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
                 db_path=args.db_path,
                 media_root=args.media_root,
                 transfers_dir=args.transfers_dir,
+                bridge_dir=args.bridge_dir,
             )
             if args.json:
                 _print_json(res)

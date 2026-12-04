@@ -1,0 +1,16 @@
+{
+  "name": "whatsapp-voice-transcriber-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-CGO local WhatsApp Web companion bridge for syncing chats and downloading voice notes silently.",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.2",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

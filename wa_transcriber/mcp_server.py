@@ -15,8 +15,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_chats",
         "description": (
-            "List WhatsApp chats on Mac (ChatStorage.sqlite) or audio folders on Windows (shared\\transfers), "
-            "optionally filtered by name, folder, or phone number."
+            "List WhatsApp chats and groups (from Mac WhatsApp Desktop or the local companion bridge on Windows) "
+            "optionally filtered by name, group, or phone number."
         ),
         "inputSchema": {
             "type": "object",

@@ -26,7 +26,7 @@ function Find-Python {
 
 $Py = Find-Python
 if (-not $Py) {
-    Write-Error "Python 3.10+ is required. Install it from https://www.python.org/downloads/ or run: winget install Python.Python.3.12"
+    Write-Error "Python 3.10+ is required. Install it with: winget install Python.Python.3.12"
     exit 1
 }
 
@@ -46,6 +46,18 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     Write-Warning "ffmpeg was not found on PATH. Install it with: winget install Gyan.FFmpeg (then reopen PowerShell)."
 }
 
+$BridgeDir = Join-Path $Root "wa_bridge"
+if ((Get-Command node -ErrorAction SilentlyContinue) -and (Get-Command npm -ErrorAction SilentlyContinue)) {
+    Write-Host "Installing Node dependencies for the WhatsApp companion bridge..."
+    & npm --prefix $BridgeDir install --no-audit --no-fund
+} else {
+    Write-Warning "Node.js (for the Windows WhatsApp companion bridge) was not found. Install it with: winget install OpenJS.NodeJS.LTS"
+}
+
 Write-Host ""
 Write-Host "Running setup diagnostics..."
 & (Join-Path $Root "bin\wa-transcribe.cmd") doctor
+
+Write-Host ""
+Write-Host "Next step for Windows:"
+Write-Host "  Run .\bin\wa-bridge.cmd and scan the QR code once in WhatsApp -> Linked Devices to sync your groups & voice messages."

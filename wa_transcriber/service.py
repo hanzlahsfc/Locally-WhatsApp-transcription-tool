@@ -7,6 +7,11 @@ import platform
 import sys
 from pathlib import Path
 
+from .bridge_storage import (
+    BridgeNotConfiguredError,
+    BridgeStorage,
+    default_bridge_dir,
+)
 from .cache import TranscriptCache
 from .timeparse import parse_user_timestamp
 from .transcriber import (
@@ -24,6 +29,7 @@ from .whatsapp_db import (
 from .windows_transfers import (
     WindowsTransfersNotFoundError,
     WindowsTransfersStorage,
+    find_default_windows_transfers_dir,
 )
 
 
@@ -31,13 +37,21 @@ def _resolve_storage(
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
     transfers_dir: Path | str | None = None,
-) -> tuple[str, WhatsAppStorage | WindowsTransfersStorage]:
+    bridge_dir: Path | str | None = None,
+) -> tuple[str, WhatsAppStorage | WindowsTransfersStorage | BridgeStorage]:
     if db_path or os.environ.get("WHATSAPP_DB_PATH"):
         return "sqlite", WhatsAppStorage(db_path=db_path, media_root=media_root)
+    if bridge_dir or os.environ.get("WHATSAPP_BRIDGE_DIR"):
+        return "bridge", BridgeStorage(bridge_dir=bridge_dir)
     if transfers_dir or os.environ.get("WHATSAPP_TRANSFERS_DIR"):
         return "windows_transfers", WindowsTransfersStorage(transfers_dir=transfers_dir)
     if platform.system() == "Windows":
-        return "windows_transfers", WindowsTransfersStorage()
+        if (default_bridge_dir() / "store.json").is_file():
+            return "bridge", BridgeStorage()
+        win_transfers = find_default_windows_transfers_dir()
+        if win_transfers is not None and win_transfers.is_dir():
+            return "windows_transfers", WindowsTransfersStorage(transfers_dir=win_transfers)
+        return "bridge", BridgeStorage()
     return "sqlite", WhatsAppStorage(db_path=db_path, media_root=media_root)
 
 
@@ -45,12 +59,14 @@ def doctor(
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
     transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
 ) -> dict:
     """Check runtime environment, ffmpeg, local Whisper backends, and WhatsApp storage access."""
     mode, storage = _resolve_storage(
         db_path=db_path,
         media_root=media_root,
         transfers_dir=transfers_dir,
+        bridge_dir=bridge_dir,
     )
     ffmpeg_path = find_ffmpeg()
     backends = detect_available_backends()
@@ -58,12 +74,23 @@ def doctor(
     db_status = "ok"
     db_error: str | None = None
     chat_count: int | None = None
+    bridge_health: dict | None = None
+    if isinstance(storage, BridgeStorage):
+        bridge_health = storage.check_bridge_health()
+
     try:
         chats = storage.list_chats(limit=5)
         chat_count = len(chats)
     except WhatsAppAccessError as exc:
         db_status = "permission_denied"
         db_error = str(exc)
+    except BridgeNotConfiguredError as exc:
+        if bridge_health and bridge_health.get("ok"):
+            db_status = "ok"
+            chat_count = int(bridge_health.get("chats_count") or 0)
+        else:
+            db_status = "not_found"
+            db_error = str(exc)
     except (WhatsAppDatabaseNotFoundError, WindowsTransfersNotFoundError) as exc:
         db_status = "not_found"
         db_error = str(exc)
@@ -75,16 +102,24 @@ def doctor(
         db_error = str(exc)
 
     ready = bool(ffmpeg_path) and bool(backends) and db_status == "ok"
+    resolved_db_str: str | None = None
+    resolved_media_str: str | None = None
+    resolved_transfers_str: str | None = None
+    resolved_bridge_dir: str | None = None
+    resolved_bridge_url: str | None = None
+    bridge_online: bool | None = None
+
     if isinstance(storage, WindowsTransfersStorage):
-        resolved_db_str: str | None = None
-        resolved_media_str: str | None = None
-        resolved_transfers_str: str | None = str(storage.transfers_dir) if storage.transfers_dir else None
+        resolved_transfers_str = str(storage.transfers_dir) if storage.transfers_dir else None
+    elif isinstance(storage, BridgeStorage):
+        resolved_bridge_dir = str(storage.bridge_dir)
+        resolved_bridge_url = storage.bridge_url
+        bridge_online = bool(bridge_health and bridge_health.get("ok"))
     else:
         resolved_db = Path(db_path).expanduser() if db_path else default_db_path()
         resolved_media = Path(media_root).expanduser() if media_root else default_media_root(resolved_db)
         resolved_db_str = str(resolved_db)
         resolved_media_str = str(resolved_media)
-        resolved_transfers_str = None
 
     return {
         "ready": ready,
@@ -98,6 +133,9 @@ def doctor(
         "whatsapp_db_path": resolved_db_str,
         "whatsapp_media_root": resolved_media_str,
         "whatsapp_transfers_dir": resolved_transfers_str,
+        "whatsapp_bridge_dir": resolved_bridge_dir,
+        "whatsapp_bridge_url": resolved_bridge_url,
+        "whatsapp_bridge_online": bridge_online,
         "whatsapp_db_status": db_status,
         "whatsapp_db_error": db_error,
         "sample_chats_visible": chat_count,
@@ -110,8 +148,14 @@ def list_chats(
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
     transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
 ) -> dict:
-    _, storage = _resolve_storage(db_path=db_path, media_root=media_root, transfers_dir=transfers_dir)
+    _, storage = _resolve_storage(
+        db_path=db_path,
+        media_root=media_root,
+        transfers_dir=transfers_dir,
+        bridge_dir=bridge_dir,
+    )
     chats = storage.list_chats(query=query, limit=limit)
     return {
         "count": len(chats),
@@ -130,8 +174,14 @@ def find_voice_messages(
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
     transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
 ) -> dict:
-    _, storage = _resolve_storage(db_path=db_path, media_root=media_root, transfers_dir=transfers_dir)
+    _, storage = _resolve_storage(
+        db_path=db_path,
+        media_root=media_root,
+        transfers_dir=transfers_dir,
+        bridge_dir=bridge_dir,
+    )
     target_dt = parse_user_timestamp(timestamp) if timestamp else None
     after_dt = parse_user_timestamp(after) if after else None
     before_dt = parse_user_timestamp(before) if before else None
@@ -174,6 +224,7 @@ def transcribe_voice_message(
     db_path: Path | str | None = None,
     media_root: Path | str | None = None,
     transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
 ) -> dict:
     cache = TranscriptCache()
 
@@ -201,7 +252,12 @@ def transcribe_voice_message(
             "other_nearby_messages": [],
         }
 
-    _, storage = _resolve_storage(db_path=db_path, media_root=media_root, transfers_dir=transfers_dir)
+    _, storage = _resolve_storage(
+        db_path=db_path,
+        media_root=media_root,
+        transfers_dir=transfers_dir,
+        bridge_dir=bridge_dir,
+    )
     nearby: list[dict] = []
 
     if message_id is not None:
@@ -256,15 +312,24 @@ def transcribe_voice_message(
             "Provide at least one selector: message_id, person/timestamp, or audio_file."
         )
 
+    if (not matched.downloaded or not matched.resolved_audio_path) and isinstance(storage, BridgeStorage):
+        matched = storage.ensure_downloaded(matched)
+
     if not matched.downloaded or not matched.resolved_audio_path:
-        return {
-            "status": "audio_not_downloaded",
-            "error": (
+        if isinstance(storage, BridgeStorage):
+            err_detail = storage.last_download_error or (
+                "Start the companion bridge (wa-bridge) so it can download this voice note."
+            )
+        else:
+            err_detail = (
                 "The voice message record exists in WhatsApp Desktop's database, "
                 "but its audio file has not been downloaded to disk yet. "
                 "Open the chat in WhatsApp Desktop (no need to press play) or enable "
                 "WhatsApp Settings -> Storage and Data -> Auto-Download Audio."
-            ),
+            )
+        return {
+            "status": "audio_not_downloaded",
+            "error": err_detail,
             "message": matched.to_dict(),
             "other_nearby_messages": nearby,
         }
