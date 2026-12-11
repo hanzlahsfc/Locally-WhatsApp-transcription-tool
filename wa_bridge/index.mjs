@@ -47,6 +47,7 @@ const stateData = {
   chats: {},
   contacts: {},
   voice_messages: {},
+  messages: {},
 };
 let rawMessages = {};
 
@@ -58,6 +59,7 @@ function loadPersistedState() {
         stateData.chats = parsed.chats || {};
         stateData.contacts = parsed.contacts || {};
         stateData.voice_messages = parsed.voice_messages || {};
+        stateData.messages = parsed.messages || {};
       }
     }
   } catch (err) {
@@ -93,6 +95,7 @@ function flushStoreNow() {
     chats: stateData.chats,
     contacts: stateData.contacts,
     voice_messages: stateData.voice_messages,
+    messages: stateData.messages,
   };
   atomicWriteFile(STORE_PATH, JSON.stringify(payload, null, 2));
   atomicWriteFile(RAW_MESSAGES_PATH, JSON.stringify(rawMessages, BufferJSON.replacer));
@@ -129,12 +132,9 @@ function toUnixSeconds(ts) {
   return val;
 }
 
-function unwrapAudioMessage(content) {
+function unwrapMessageContent(content) {
   let cur = content;
-  for (let depth = 0; depth < 6 && cur && typeof cur === 'object'; depth += 1) {
-    if (cur.audioMessage) {
-      return cur.audioMessage;
-    }
+  for (let depth = 0; depth < 8 && cur && typeof cur === 'object'; depth += 1) {
     if (cur.ephemeralMessage?.message) {
       cur = cur.ephemeralMessage.message;
       continue;
@@ -155,9 +155,76 @@ function unwrapAudioMessage(content) {
       cur = cur.documentWithCaptionMessage.message;
       continue;
     }
+    if (cur.editedMessage?.message) {
+      cur = cur.editedMessage.message;
+      continue;
+    }
     break;
   }
+  return cur;
+}
+
+function unwrapAudioMessage(content) {
+  const cur = unwrapMessageContent(content);
+  return cur && typeof cur === 'object' && cur.audioMessage ? cur.audioMessage : null;
+}
+
+// Classify any WhatsApp message into text / media kinds. Returns null for
+// system-ish messages we never want in the transcript.
+function classifyMessage(content) {
+  const cur = unwrapMessageContent(content);
+  if (!cur || typeof cur !== 'object') return null;
+
+  if (cur.audioMessage) {
+    return { kind: 'audio', media: cur.audioMessage, text: cur.audioMessage.caption || '' };
+  }
+  if (cur.imageMessage) {
+    return { kind: 'image', media: cur.imageMessage, text: cur.imageMessage.caption || '' };
+  }
+  if (cur.videoMessage) {
+    return { kind: 'video', media: cur.videoMessage, text: cur.videoMessage.caption || '' };
+  }
+  if (cur.documentMessage) {
+    return {
+      kind: 'document',
+      media: cur.documentMessage,
+      text: cur.documentMessage.caption || '',
+      file_name: cur.documentMessage.fileName || null,
+    };
+  }
+  if (cur.stickerMessage) {
+    return { kind: 'sticker', media: cur.stickerMessage, text: '' };
+  }
+  if (typeof cur.conversation === 'string') {
+    return { kind: 'text', text: cur.conversation };
+  }
+  if (cur.extendedTextMessage?.text) {
+    return { kind: 'text', text: cur.extendedTextMessage.text };
+  }
+  if (cur.buttonsResponseMessage?.selectedDisplayText) {
+    return { kind: 'text', text: cur.buttonsResponseMessage.selectedDisplayText };
+  }
+  if (cur.templateButtonReplyMessage?.selectedDisplayText) {
+    return { kind: 'text', text: cur.templateButtonReplyMessage.selectedDisplayText };
+  }
+  if (cur.listResponseMessage?.title) {
+    return { kind: 'text', text: cur.listResponseMessage.title };
+  }
+  if (cur.contactMessage?.displayName) {
+    return { kind: 'text', text: `[contact] ${cur.contactMessage.displayName}` };
+  }
+  if (cur.locationMessage) {
+    return {
+      kind: 'text',
+      text: `[location] ${cur.locationMessage.degreesLatitude ?? ''},${cur.locationMessage.degreesLongitude ?? ''} ${cur.locationMessage.name || ''}`.trim(),
+    };
+  }
+  // Reactions, protocol/system messages, receipts, keys, polls (metadata only) etc.
   return null;
+}
+
+function isDownloadableKind(kind) {
+  return kind === 'audio' || kind === 'image' || kind === 'video' || kind === 'document' || kind === 'sticker';
 }
 
 function upsertChat(jid, name, lastTs) {
@@ -182,24 +249,41 @@ function upsertContact(jid, name) {
   }
 }
 
-function safeAudioFilename(waId, mimetype) {
+function safeMediaFilename(waId, mimetype, kind, fileName) {
   const safeId = String(waId).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const mime = String(mimetype || '').toLowerCase();
-  let ext = '.ogg';
-  if (mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac')) {
-    ext = '.m4a';
-  } else if (mime.includes('mpeg') || mime.includes('mp3')) {
-    ext = '.mp3';
-  } else if (mime.includes('wav')) {
-    ext = '.wav';
+  if (kind === 'document' && fileName) {
+    const base = path
+      .basename(String(fileName))
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(-80);
+    return `${safeId}-${base}`;
   }
+  const mime = String(mimetype || '').toLowerCase();
+  let ext = '.bin';
+  if (mime.includes('jpeg')) ext = '.jpg';
+  else if (mime.includes('png')) ext = '.png';
+  else if (mime.includes('webp')) ext = '.webp';
+  else if (mime.includes('gif')) ext = '.gif';
+  else if (mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac')) ext = '.m4a';
+  else if (mime.includes('mpeg') || mime.includes('mp3')) ext = '.mp3';
+  else if (mime.includes('wav')) ext = '.wav';
+  else if (mime.includes('ogg') || mime.includes('opus')) ext = '.ogg';
+  else if (mime.includes('pdf')) ext = '.pdf';
+  else if (mime.includes('plain')) ext = '.txt';
+  else if (mime.includes('zip')) ext = '.zip';
+  else if (kind === 'image') ext = '.jpg';
+  else if (kind === 'audio') ext = '.ogg';
   return `${safeId}${ext}`;
+}
+
+function safeAudioFilename(waId, mimetype) {
+  return safeMediaFilename(waId, mimetype, 'audio', null);
 }
 
 function indexMessage(msg) {
   if (!msg || !msg.key || !msg.key.id || !msg.message) return null;
-  const audio = unwrapAudioMessage(msg.message);
-  if (!audio) return null;
+  const cls = classifyMessage(msg.message);
+  if (!cls) return null;
 
   const waId = String(msg.key.id);
   const chatJid = String(msg.key.remoteJid || '');
@@ -211,16 +295,17 @@ function indexMessage(msg) {
     : String(msg.key.participant || msg.participant || chatJid);
   const ts = toUnixSeconds(msg.messageTimestamp);
   const contactName = senderJid && stateData.contacts[senderJid]?.name;
-  const senderName = isFromMe
-    ? 'Me'
-    : (msg.pushName || contactName || null);
-  const duration = Number.isFinite(Number(audio.seconds)) ? Number(audio.seconds) : null;
-  const mimetype = audio.mimetype || 'audio/ogg; codecs=opus';
+  const senderName = isFromMe ? 'Me' : (msg.pushName || contactName || null);
+  const mimetype = cls.media?.mimetype || null;
+  const duration =
+    cls.kind === 'audio' && Number.isFinite(Number(cls.media?.seconds))
+      ? Number(cls.media.seconds)
+      : null;
 
-  const existing = stateData.voice_messages[waId];
-  let audioPath = existing?.audio_path || null;
-  if (audioPath && !fs.existsSync(audioPath)) {
-    audioPath = null;
+  const existing = stateData.messages[waId];
+  let mediaPath = existing?.media_path || null;
+  if (mediaPath && !fs.existsSync(mediaPath)) {
+    mediaPath = null;
   }
 
   const record = {
@@ -230,15 +315,33 @@ function indexMessage(msg) {
     sender_name: senderName || existing?.sender_name || null,
     is_from_me: isFromMe,
     timestamp_unix: ts || existing?.timestamp_unix || 0,
-    duration_seconds: duration,
+    kind: cls.kind,
+    text: cls.text ?? existing?.text ?? '',
     mimetype,
-    ptt: Boolean(audio.ptt),
-    audio_path: audioPath,
+    file_name: cls.file_name || cls.media?.fileName || existing?.file_name || null,
+    duration_seconds: duration,
+    media_path: mediaPath,
   };
 
-  stateData.voice_messages[waId] = record;
+  stateData.messages[waId] = record;
   rawMessages[waId] = msg;
   upsertChat(chatJid, stateData.contacts[chatJid]?.name, record.timestamp_unix);
+
+  if (cls.kind === 'audio') {
+    stateData.voice_messages[waId] = {
+      wa_id: waId,
+      chat_jid: chatJid,
+      sender_jid: senderJid,
+      sender_name: record.sender_name,
+      is_from_me: isFromMe,
+      timestamp_unix: record.timestamp_unix,
+      duration_seconds: duration,
+      mimetype: mimetype || 'audio/ogg; codecs=opus',
+      ptt: Boolean(cls.media?.ptt),
+      audio_path: mediaPath,
+    };
+  }
+
   return record;
 }
 
@@ -246,13 +349,36 @@ let activeSock = null;
 let isConnected = false;
 const inflightDownloads = new Map();
 
-async function downloadAudioById(waId) {
-  const rec = stateData.voice_messages[waId];
-  if (!rec) {
-    throw new Error(`Voice message '${waId}' not found in bridge index.`);
+async function downloadMediaById(waId, { force = false } = {}) {
+  let rec = stateData.messages[waId];
+  if (!rec && stateData.voice_messages[waId]) {
+    // Legacy voice records created by older bridge versions are not in the
+    // unified message index yet - adopt them so they can still be downloaded.
+    const v = stateData.voice_messages[waId];
+    rec = {
+      wa_id: waId,
+      chat_jid: v.chat_jid,
+      sender_jid: v.sender_jid || null,
+      sender_name: v.sender_name || null,
+      is_from_me: Boolean(v.is_from_me),
+      timestamp_unix: v.timestamp_unix || 0,
+      kind: 'audio',
+      text: '',
+      mimetype: v.mimetype || 'audio/ogg; codecs=opus',
+      file_name: null,
+      duration_seconds: v.duration_seconds ?? null,
+      media_path: v.audio_path || null,
+    };
+    stateData.messages[waId] = rec;
   }
-  if (rec.audio_path && fs.existsSync(rec.audio_path)) {
-    return rec.audio_path;
+  if (!rec) {
+    throw new Error(`Message '${waId}' not found in bridge index.`);
+  }
+  if (!isDownloadableKind(rec.kind)) {
+    throw new Error(`Message '${waId}' (${rec.kind}) has no downloadable media.`);
+  }
+  if (!force && rec.media_path && fs.existsSync(rec.media_path)) {
+    return rec.media_path;
   }
   if (inflightDownloads.has(waId)) {
     return inflightDownloads.get(waId);
@@ -275,10 +401,16 @@ async function downloadAudioById(waId) {
         reuploadRequest: activeSock.updateMediaMessage,
       },
     );
-    const outPath = path.join(MEDIA_DIR, safeAudioFilename(waId, rec.mimetype));
+    const outPath = path.join(
+      MEDIA_DIR,
+      safeMediaFilename(waId, rec.mimetype, rec.kind, rec.file_name),
+    );
     fs.writeFileSync(outPath, buffer);
-    rec.audio_path = outPath;
-    stateData.voice_messages[waId] = rec;
+    rec.media_path = outPath;
+    stateData.messages[waId] = rec;
+    if (rec.kind === 'audio' && stateData.voice_messages[waId]) {
+      stateData.voice_messages[waId].audio_path = outPath;
+    }
     flushStoreNow();
     return outPath;
   })();
@@ -291,12 +423,24 @@ async function downloadAudioById(waId) {
   }
 }
 
+async function downloadAudioById(waId) {
+  const path_ = await downloadMediaById(waId);
+  return path_;
+}
+
 const downloadQueue = [];
 let activeWorkers = 0;
 
+const AUTO_DOWNLOAD_KINDS = new Set(['audio', 'image']);
+
 function enqueueSilentDownload(waId) {
-  const rec = stateData.voice_messages[waId];
-  if (!rec || (rec.audio_path && fs.existsSync(rec.audio_path))) return;
+  const rec = stateData.messages[waId] || stateData.voice_messages[waId];
+  const kind = stateData.messages[waId]?.kind || 'audio';
+  if (!rec || !AUTO_DOWNLOAD_KINDS.has(kind)) return;
+  const already =
+    (stateData.messages[waId]?.media_path || rec.audio_path) &&
+    fs.existsSync(stateData.messages[waId]?.media_path || rec.audio_path);
+  if (already) return;
   if (!downloadQueue.includes(waId)) {
     downloadQueue.push(waId);
   }
@@ -350,7 +494,9 @@ async function startSocket() {
     version,
     logger,
     auth: state,
-    browser: Browsers.macOS('Desktop'),
+    // WhatsApp terminates "Desktop"-style browser tuples with 428 before the QR
+    // (known Baileys regression); the Ubuntu/Chrome tuple still pairs normally.
+    browser: Browsers.ubuntu('Chrome'),
     syncFullHistory: true,
     markOnlineOnConnect: false,
   });
@@ -361,8 +507,14 @@ async function startSocket() {
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
+      try {
+        fs.writeFileSync(path.join(BRIDGE_DIR, 'qr.txt'), qr, 'utf8');
+      } catch (err) {
+        console.error(`[bridge] Could not save qr.txt: ${err.message}`);
+      }
       console.log('\n[bridge] Scan this QR code in WhatsApp -> Linked Devices -> Link a Device:\n');
       qrcode.generate(qr, { small: true });
+      console.log(`[bridge] QR payload also saved to ${path.join(BRIDGE_DIR, 'qr.txt')}`);
     }
     if (connection === 'open') {
       isConnected = true;
@@ -374,6 +526,11 @@ async function startSocket() {
       isConnected = false;
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = statusCode === DisconnectReason.loggedOut;
+      console.log(
+        `[bridge] Connection closed (status=${statusCode ?? '?'}): ${
+          lastDisconnect?.error?.message || 'no detail'
+        }`,
+      );
       if (loggedOut) {
         console.error(
           `[bridge] WhatsApp session logged out. Delete '${AUTH_DIR}' or run with --reset-auth and scan QR again.`,
@@ -395,20 +552,30 @@ async function startSocket() {
       upsertContact(ct.id, ct.name || ct.notify || ct.verifiedName);
     }
     const cutoff = Math.floor(Date.now() / 1000) - 3 * 24 * 3600;
-    const recentIds = [];
+    const recentAudio = [];
+    const recentImages = [];
     for (const m of messages || []) {
       const rec = indexMessage(m);
-      if (rec && rec.timestamp_unix >= cutoff) {
-        recentIds.push(rec.wa_id);
-      }
+      if (!rec || rec.timestamp_unix < cutoff) continue;
+      if (rec.kind === 'audio') recentAudio.push(rec.wa_id);
+      else if (rec.kind === 'image') recentImages.push(rec.wa_id);
     }
-    recentIds.sort((a, b) => (stateData.voice_messages[b]?.timestamp_unix || 0) - (stateData.voice_messages[a]?.timestamp_unix || 0));
-    for (const id of recentIds.slice(0, 25)) {
+    const byNewest = (a, b) =>
+      (stateData.messages[b]?.timestamp_unix || 0) - (stateData.messages[a]?.timestamp_unix || 0);
+    recentAudio.sort(byNewest);
+    recentImages.sort(byNewest);
+    for (const id of recentAudio.slice(0, 25)) {
+      enqueueSilentDownload(id);
+    }
+    for (const id of recentImages.slice(0, 40)) {
       enqueueSilentDownload(id);
     }
     scheduleFlush();
     console.log(
-      `[bridge] History sync: ${Object.keys(stateData.chats).length} chats, ${Object.keys(stateData.voice_messages).length} voice messages indexed.`,
+      `[bridge] History sync: ${Object.keys(stateData.chats).length} chats, ` +
+        `${Object.keys(stateData.messages).length} messages indexed ` +
+        `(${Object.values(stateData.messages).filter((m) => m.kind === 'audio').length} voice, ` +
+        `${Object.values(stateData.messages).filter((m) => m.kind === 'image').length} images).`,
     );
   });
 
@@ -494,17 +661,70 @@ function startHttpServer() {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     try {
       if (req.method === 'GET' && req.url === '/health') {
-        const allVoices = Object.values(stateData.voice_messages);
-        const downloaded = allVoices.filter((v) => v.audio_path && fs.existsSync(v.audio_path)).length;
+        const all = Object.values(stateData.messages);
+        const audio = all.filter((m) => m.kind === 'audio');
+        const downloaded = all.filter((m) => m.media_path && fs.existsSync(m.media_path)).length;
         res.end(
           JSON.stringify({
             ok: true,
             connected: isConnected,
             bridge_dir: BRIDGE_DIR,
             chats_count: Object.keys(stateData.chats).length,
-            voice_messages_count: allVoices.length,
+            messages_count: all.length,
+            voice_messages_count: audio.length,
+            image_messages_count: all.filter((m) => m.kind === 'image').length,
             downloaded_count: downloaded,
           }),
+        );
+        return;
+      }
+
+      if (req.method === 'GET' && req.url.startsWith('/messages')) {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        const chat = (url.searchParams.get('chat') || '').trim().toLowerCase();
+        const after = Number(url.searchParams.get('after') || 0) || 0;
+        const before = Number(url.searchParams.get('before') || 0) || 0;
+        const limit = Math.min(Number(url.searchParams.get('limit') || 500) || 500, 5000);
+        const kinds = (url.searchParams.get('kinds') || '')
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean);
+        const direction = url.searchParams.get('direction') || 'all';
+
+        let rows = Object.values(stateData.messages);
+        if (chat) {
+          rows = rows.filter((r) => {
+            if ((r.chat_jid || '').toLowerCase().includes(chat)) return true;
+            const chatName = (stateData.chats[r.chat_jid]?.name || '').toLowerCase();
+            if (chatName.includes(chat)) return true;
+            const senderName = (stateData.contacts[r.sender_jid]?.name || '').toLowerCase();
+            return senderName.includes(chat);
+          });
+        }
+        if (after) rows = rows.filter((r) => (r.timestamp_unix || 0) >= after);
+        if (before) rows = rows.filter((r) => (r.timestamp_unix || 0) <= before);
+        if (kinds.length) rows = rows.filter((r) => kinds.includes(r.kind));
+        if (direction === 'incoming') rows = rows.filter((r) => !r.is_from_me);
+        else if (direction === 'outgoing') rows = rows.filter((r) => r.is_from_me);
+
+        rows.sort((a, b) => (a.timestamp_unix || 0) - (b.timestamp_unix || 0));
+        if (rows.length > limit) rows = rows.slice(-limit);
+
+        res.end(JSON.stringify({ ok: true, count: rows.length, messages: rows }));
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/download-media') {
+        const body = await readJsonBody(req);
+        const waId = body?.wa_id;
+        if (!waId) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing wa_id' }));
+          return;
+        }
+        const mediaPath = await downloadMediaById(String(waId), { force: Boolean(body?.force) });
+        res.end(
+          JSON.stringify({ ok: true, wa_id: String(waId), media_path: mediaPath, audio_path: mediaPath }),
         );
         return;
       }

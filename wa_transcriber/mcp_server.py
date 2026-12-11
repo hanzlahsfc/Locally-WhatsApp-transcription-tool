@@ -142,6 +142,72 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "list_messages",
+        "description": (
+            "List WhatsApp messages of any kind (text, image, voice, document) in chronological order, "
+            "optionally filtered by person/group and time window. Use this to read a thread before acting on it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "person": {
+                    "type": "string",
+                    "description": "Contact name, group name, or phone number.",
+                },
+                "after": {"type": "string", "description": "Only messages at/after this time (e.g. 'today 00:00')."},
+                "before": {"type": "string", "description": "Only messages at/before this time."},
+                "direction": {
+                    "type": "string",
+                    "enum": ["all", "incoming", "outgoing"],
+                    "default": "all",
+                },
+                "kinds": {
+                    "type": "string",
+                    "description": "Comma-separated kinds: text,image,audio,document,video.",
+                },
+                "limit": {"type": "integer", "default": 100},
+            },
+        },
+    },
+    {
+        "name": "read_image",
+        "description": (
+            "Download a WhatsApp image message and extract its text offline (Windows OCR). "
+            "Useful for screenshots of website issues, forms, or errors."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message_id": {"type": "integer", "description": "Exact message_id from list_messages."},
+                "person": {"type": "string", "description": "Sender/chat name or phone number."},
+                "timestamp": {"type": "string", "description": "Approximate timestamp of the image."},
+                "tolerance_minutes": {"type": "integer", "default": 15},
+            },
+        },
+    },
+    {
+        "name": "build_prompt",
+        "description": (
+            "Compile a WhatsApp thread window into a single prompt/context document: text messages verbatim, "
+            "voice notes transcribed offline, image screenshots OCR'd. Pass 'goal' to state what the agent "
+            "should do with the material (e.g. 'fix the website issues the client reported')."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "person": {"type": "string", "description": "Contact name, group name, or phone number."},
+                "after": {"type": "string", "description": "Start of window (e.g. 'today 00:00')."},
+                "before": {"type": "string", "description": "End of window."},
+                "direction": {"type": "string", "enum": ["all", "incoming", "outgoing"], "default": "all"},
+                "limit": {"type": "integer", "default": 200},
+                "goal": {"type": "string", "description": "What the agent should accomplish."},
+                "language": {"type": "string", "description": "Optional ISO language for voice notes (en, ur, ...)."},
+                "max_voice": {"type": "integer", "default": 40},
+                "max_images": {"type": "integer", "default": 40},
+            },
+        },
+    },
+    {
         "name": "check_setup",
         "description": (
             "Check whether ffmpeg, a local Whisper transcription engine, and WhatsApp Desktop storage "
@@ -199,6 +265,34 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             task=str(args.get("task", "transcribe")),
             model=args.get("model"),
             use_cache=bool(args.get("use_cache", True)),
+        )
+    if name == "list_messages":
+        return service.list_messages(
+            person=args.get("person"),
+            after=args.get("after"),
+            before=args.get("before"),
+            direction=str(args.get("direction", "all")),
+            kinds=args.get("kinds"),
+            limit=int(args.get("limit", 100)),
+        )
+    if name == "read_image":
+        return service.read_image_message(
+            message_id=args.get("message_id"),
+            person=args.get("person"),
+            timestamp=args.get("timestamp"),
+            tolerance_minutes=int(args.get("tolerance_minutes", 15)),
+        )
+    if name == "build_prompt":
+        return service.build_digest(
+            person=args.get("person"),
+            after=args.get("after"),
+            before=args.get("before"),
+            direction=str(args.get("direction", "all")),
+            limit=int(args.get("limit", 200)),
+            goal=args.get("goal"),
+            language=args.get("language"),
+            max_voice=int(args.get("max_voice", 40)),
+            max_images=int(args.get("max_images", 40)),
         )
     raise ValueError(f"Unknown tool: {name}")
 

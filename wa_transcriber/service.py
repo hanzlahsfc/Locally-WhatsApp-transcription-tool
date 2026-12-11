@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import platform
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .bridge_storage import (
@@ -13,6 +14,7 @@ from .bridge_storage import (
     default_bridge_dir,
 )
 from .cache import TranscriptCache
+from .ocr import extract_text as extract_image_text_raw, ocr_engine_available
 from .timeparse import parse_user_timestamp
 from .transcriber import (
     detect_available_backends,
@@ -20,6 +22,7 @@ from .transcriber import (
     transcribe_audio,
 )
 from .whatsapp_db import (
+    ChatMessage,
     WhatsAppAccessError,
     WhatsAppDatabaseNotFoundError,
     WhatsAppStorage,
@@ -130,6 +133,7 @@ def doctor(
         "architecture": platform.machine(),
         "ffmpeg": ffmpeg_path,
         "whisper_backends": backends,
+        "image_ocr": ocr_engine_available(),
         "whatsapp_db_path": resolved_db_str,
         "whatsapp_media_root": resolved_media_str,
         "whatsapp_transfers_dir": resolved_transfers_str,
@@ -354,4 +358,423 @@ def transcribe_voice_message(
         "audio_sha256": result.audio_sha256,
         "message": matched.to_dict(),
         "other_nearby_messages": nearby,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Text / image / voice digest support (companion bridge)
+# ---------------------------------------------------------------------------
+
+
+def _require_bridge_storage(
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
+) -> BridgeStorage:
+    mode, storage = _resolve_storage(
+        db_path=db_path,
+        media_root=media_root,
+        transfers_dir=transfers_dir,
+        bridge_dir=bridge_dir,
+    )
+    if not isinstance(storage, BridgeStorage):
+        raise ValueError(
+            f"Text/image messages need the WhatsApp companion bridge (active storage mode: {mode}). "
+            r"Run .\bin\wa-bridge.cmd once, link WhatsApp via QR, then retry."
+        )
+    return storage
+
+
+def list_messages(
+    person: str | None = None,
+    timestamp: str | None = None,
+    tolerance_minutes: int = 15,
+    after: str | None = None,
+    before: str | None = None,
+    direction: str = "all",
+    kinds: str | None = None,
+    limit: int = 100,
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
+) -> dict:
+    """List text/image/voice messages (chronological) from the bridge store."""
+    storage = _require_bridge_storage(db_path, media_root, transfers_dir, bridge_dir)
+
+    after_dt = parse_user_timestamp(after) if after else None
+    before_dt = parse_user_timestamp(before) if before else None
+    if timestamp:
+        target_dt = parse_user_timestamp(timestamp)
+        tol = max(0, int(tolerance_minutes)) * 60
+        after_dt = target_dt - timedelta(seconds=tol)
+        before_dt = target_dt + timedelta(seconds=tol)
+
+    kind_list = [k.strip() for k in (kinds or "").split(",") if k.strip()]
+    msgs = storage.list_messages(
+        person=person,
+        after=after_dt,
+        before=before_dt,
+        direction=direction,
+        kinds=kind_list or None,
+        limit=limit,
+    )
+    return {
+        "count": len(msgs),
+        "messages": [m.to_dict() for m in msgs],
+    }
+
+
+def _resolve_single_message(
+    storage: BridgeStorage,
+    message_id: int | None,
+    person: str | None,
+    timestamp: str | None,
+    tolerance_minutes: int,
+    kinds: list[str],
+) -> ChatMessage | None:
+    if message_id is not None:
+        return storage.get_message_by_id(int(message_id))
+    after_dt = before_dt = None
+    if timestamp:
+        target_dt = parse_user_timestamp(timestamp)
+        tol = max(0, int(tolerance_minutes)) * 60
+        after_dt = target_dt - timedelta(seconds=tol)
+        before_dt = target_dt + timedelta(seconds=tol)
+    msgs = storage.list_messages(
+        person=person,
+        after=after_dt,
+        before=before_dt,
+        kinds=kinds,
+        limit=1,
+    )
+    return msgs[-1] if msgs else None
+
+
+def read_image_message(
+    message_id: int | None = None,
+    person: str | None = None,
+    timestamp: str | None = None,
+    tolerance_minutes: int = 15,
+    prefer_vision: bool = False,
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
+) -> dict:
+    """Download a WhatsApp image and extract its text offline (Windows OCR)."""
+    storage = _require_bridge_storage(db_path, media_root, transfers_dir, bridge_dir)
+    msg = _resolve_single_message(
+        storage,
+        message_id,
+        person,
+        timestamp,
+        tolerance_minutes,
+        kinds=["image"],
+    )
+    if msg is None:
+        return {"status": "not_found", "error": "No matching image message found."}
+    if msg.kind != "image":
+        return {
+            "status": "not_an_image",
+            "error": f"Message {msg.message_id} is a {msg.kind} message, not an image.",
+            "message": msg.to_dict(),
+        }
+
+    msg = storage.ensure_media(msg)
+    if not msg.downloaded or not msg.media_path:
+        return {
+            "status": "media_not_downloaded",
+            "error": storage.last_download_error
+            or "Start the companion bridge (wa-bridge) so it can download this image.",
+            "message": msg.to_dict(),
+        }
+
+    result = extract_image_text_raw(Path(msg.media_path), prefer_vision=prefer_vision)
+    return {
+        "status": "ok" if result.get("error") is None else "error",
+        "text": result.get("text", ""),
+        "engine": result.get("engine"),
+        "error": result.get("error"),
+        "image_path": msg.media_path,
+        "message": msg.to_dict(),
+    }
+
+
+def build_digest(
+    person: str | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    direction: str = "all",
+    limit: int = 200,
+    goal: str | None = None,
+    language: str | None = None,
+    model: str | None = None,
+    backend: str | None = None,
+    use_cache: bool = True,
+    max_voice: int = 40,
+    max_images: int = 40,
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
+) -> dict:
+    """Compile a WhatsApp thread (text + voice transcripts + image OCR) into one prompt."""
+    storage = _require_bridge_storage(db_path, media_root, transfers_dir, bridge_dir)
+    after_dt = parse_user_timestamp(after) if after else None
+    before_dt = parse_user_timestamp(before) if before else None
+
+    msgs = storage.list_messages(
+        person=person,
+        after=after_dt,
+        before=before_dt,
+        direction=direction,
+        limit=limit,
+    )
+    if not msgs:
+        return {
+            "status": "empty",
+            "error": "No messages matched. Check the contact/group name and time window.",
+            "digest": "",
+        }
+
+    cache = TranscriptCache()
+    voice_done = 0
+    images_done = 0
+    rendered: list[dict] = []
+    notes: list[str] = []
+
+    for m in msgs:
+        entry: dict = {
+            "message_id": m.message_id,
+            "timestamp": m.timestamp_local,
+            "sender": m.sender_name or m.chat_name,
+            "direction": m.direction,
+            "kind": m.kind,
+        }
+        body = ""
+        try:
+            if m.kind == "text":
+                body = m.text.strip()
+                entry["text"] = body
+
+            elif m.kind == "audio":
+                if voice_done >= max_voice:
+                    body = "[voice note - skipped: max_voice limit reached]"
+                else:
+                    voice_done += 1
+                    m2 = storage.ensure_media(m)
+                    if m2.downloaded and m2.media_path:
+                        res = transcribe_audio(
+                            audio_path=m2.media_path,
+                            model=model,
+                            language=language,
+                            task="transcribe",
+                            backend=backend,
+                            cache=cache,
+                            use_cache=use_cache,
+                        )
+                        body = res.text.strip()
+                        entry["transcript"] = body
+                        entry["engine"] = res.model
+                    else:
+                        body = (
+                            "[voice note - could not download: "
+                            + (storage.last_download_error or "bridge offline")
+                            + "]"
+                        )
+
+            elif m.kind == "image":
+                caption = (m.text or "").strip()
+                entry["caption"] = caption
+                if images_done >= max_images:
+                    body = "[image - skipped: max_images limit reached]"
+                else:
+                    images_done += 1
+                    m2 = storage.ensure_media(m)
+                    if m2.downloaded and m2.media_path:
+                        ocr_cache = Path(str(m2.media_path) + ".ocr.txt")
+                        if ocr_cache.is_file():
+                            ocr_text = ocr_cache.read_text(encoding="utf-8", errors="replace")
+                            engine = "cache"
+                        else:
+                            ocr_res = extract_image_text_raw(Path(m2.media_path))
+                            ocr_text = str(ocr_res.get("text") or "")
+                            engine = ocr_res.get("engine")
+                            if ocr_text:
+                                try:
+                                    ocr_cache.write_text(ocr_text, encoding="utf-8")
+                                except Exception:
+                                    pass
+                            elif ocr_res.get("error"):
+                                notes.append(str(ocr_res["error"]))
+                        entry["image_path"] = m2.media_path
+                        entry["image_text_engine"] = engine
+                        if caption:
+                            body = f"[caption] {caption}\n"
+                        body += "[image text]\n" + (ocr_text.strip() or "(no readable text)")
+                    else:
+                        body = "[image - could not download: " + (
+                            storage.last_download_error or "bridge offline"
+                        ) + "]"
+
+            elif m.kind in ("document", "video", "sticker"):
+                label = m.filename or m.kind
+                body = f"[{m.kind}] {label}"
+                if m.text:
+                    body += f"\ncaption: {m.text.strip()}"
+                entry["text"] = body
+
+            else:
+                body = m.text.strip() or f"[{m.kind}]"
+
+        except Exception as exc:  # keep the digest going even if one item fails
+            body = f"[{m.kind} - failed: {exc}]"
+
+        entry["body"] = body
+        rendered.append(entry)
+
+    header = [
+        "# WhatsApp thread digest",
+        "",
+        f"- Chat / contact: {person or 'all chats'}",
+        f"- Window: {after or 'start'} -> {before or 'now'}",
+        f"- Messages: {len(rendered)} (voice transcribed: {voice_done}, images read: {images_done})",
+        f"- Generated: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}",
+    ]
+    if goal:
+        header += ["", f"**Goal for the agent:** {goal}"]
+
+    lines = list(header) + ["", "---", ""]
+    for e in rendered:
+        ts = e["timestamp"]
+        who = e["sender"]
+        kind = e["kind"]
+        arrow = "outgoing" if e["direction"] == "outgoing" else "incoming"
+        lines.append(f"### {ts} | {who} | {arrow} {kind}")
+        lines.append("")
+        lines.append(e.get("body") or "(empty)")
+        lines.append("")
+
+    if notes:
+        lines += ["---", "", "**Notes**", ""]
+        lines += [f"- {n}" for n in dict.fromkeys(notes)]
+
+    return {
+        "status": "ok",
+        "count": len(rendered),
+        "voice_transcribed": voice_done,
+        "images_read": images_done,
+        "digest": "\n".join(lines).strip() + "\n",
+        "messages": rendered,
+    }
+
+def transcribe_all_audio(
+    person: str,
+    after: str | None = None,
+    before: str | None = None,
+    limit: int = 500,
+    language: str | None = None,
+    model: str | None = None,
+    backend: str | None = None,
+    task: str = "transcribe",
+    use_cache: bool = True,
+    newest_first: bool = True,
+    db_path: Path | str | None = None,
+    media_root: Path | str | None = None,
+    transfers_dir: Path | str | None = None,
+    bridge_dir: Path | str | None = None,
+    progress=None,
+) -> dict:
+    """Download + transcribe every voice note in a chat/group (chronological output)."""
+    storage = _require_bridge_storage(db_path, media_root, transfers_dir, bridge_dir)
+    after_dt = parse_user_timestamp(after) if after else None
+    before_dt = parse_user_timestamp(before) if before else None
+
+    msgs = storage.list_messages(
+        person=person,
+        after=after_dt,
+        before=before_dt,
+        kinds=["audio"],
+        limit=limit,
+    )
+    total = len(msgs)
+    work = list(reversed(msgs)) if newest_first else list(msgs)
+    cache = TranscriptCache()
+
+    results: list[dict] = []
+    failures: list[dict] = []
+    for idx, m in enumerate(work, start=1):
+        item = {
+            "message_id": m.message_id,
+            "timestamp": m.timestamp_local,
+            "sender": m.sender_name or m.chat_name,
+            "direction": m.direction,
+            "duration_seconds": m.duration_seconds,
+        }
+        try:
+            m2 = storage.ensure_media(m)
+            if not (m2.downloaded and m2.media_path):
+                item["error"] = storage.last_download_error or "media not available (expired on WhatsApp?)"
+                failures.append(item)
+            else:
+                res = transcribe_audio(
+                    audio_path=m2.media_path,
+                    model=model,
+                    language=language,
+                    task=task,
+                    backend=backend,
+                    cache=cache,
+                    use_cache=use_cache,
+                )
+                item["text"] = res.text.strip()
+                item["language"] = res.language
+                item["engine"] = res.model
+                item["cached"] = res.cached
+                results.append(item)
+        except Exception as exc:
+            item["error"] = str(exc)
+            failures.append(item)
+
+        if progress:
+            try:
+                progress(idx, total, item)
+            except Exception:
+                pass
+
+    results.sort(key=lambda r: r["timestamp"])
+    lines = [
+        f"# Voice notes - {person}",
+        "",
+        f"- Window: {after or 'start'} -> {before or 'now'}",
+        f"- Voice notes found: {total}",
+        f"- Transcribed: {len(results)}",
+        f"- Failed / unavailable: {len(failures)}",
+        f"- Generated: {datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}",
+        "",
+        "---",
+        "",
+    ]
+    for r in results:
+        dur = f" ({r['duration_seconds']}s)" if r.get("duration_seconds") else ""
+        lines += [
+            f"### {r['timestamp']} | {r['sender']}{dur}",
+            "",
+            r.get("text") or "(empty)",
+            "",
+        ]
+    if failures:
+        lines += ["---", "", "## Not transcribed", ""]
+        for f in failures:
+            lines.append(f"- {f['timestamp']} | {f['sender']} | {f.get('error')}")
+
+    return {
+        "status": "ok",
+        "total": total,
+        "transcribed": len(results),
+        "failed": len(failures),
+        "transcripts": results,
+        "failures": failures,
+        "markdown": "\n".join(lines).strip() + "\n",
     }

@@ -117,3 +117,48 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 .\bin\wa-transcribe.cmd transcribe --person "Ali" --timestamp "today 3:15pm"
 .\bin\wa-transcribe.cmd transcribe --message-id 12345678 --language ur --json
 ```
+
+---
+
+## 6. Text + Images → One Agent Prompt (extended build)
+
+Besides voice notes, this build indexes **text messages** and **images** from the
+linked WhatsApp account, and can turn any time window into a single prompt
+document for an AI agent (e.g. "apply everything the client asked for on the
+website").
+
+### Read the whole thread (text, images, voice)
+```powershell
+.\bin\wa-transcribe.cmd messages --person "Zoujj" --after "today 00:00"
+.\bin\wa-transcribe.cmd messages --person "Client Name" --kinds text,image --limit 50
+```
+
+### Extract the text from an image / screenshot (offline OCR)
+```powershell
+.\bin\wa-transcribe.cmd read-image --person "Client Name" --timestamp "today 2:10pm"
+.\bin\wa-transcribe.cmd read-image --message-id 12345678
+```
+Uses **Windows.Media.Ocr** (via `winsdk`, installed by `setup.ps1`). If your Windows
+build has no OCR language pack, add one in *Settings → Time & language → Language &
+region*, or point `VISION_API_BASE` / `VISION_API_KEY` / `VISION_MODEL` at any
+OpenAI-compatible vision endpoint and pass `--prefer-vision`.
+
+### Build the prompt
+```powershell
+.\bin\wa-transcribe.cmd digest --person "Zoujj" --after "2026-12-10 00:00" `
+  --goal "Fix the website issues the client reported" `
+  --out "C:\Users\You\Desktop\client-requests.md"
+```
+The digest contains, in chronological order:
+- text messages verbatim,
+- voice notes transcribed locally (cached by audio hash),
+- image captions plus OCR text of every screenshot,
+- a header with the chat, window, counts, and the stated goal.
+
+Drop that file into your AI coding agent as the task brief.
+
+### MCP tools added in this build
+`list_messages`, `read_image`, `build_prompt` — the same three capabilities, so
+an MCP-connected assistant can pull a client's WhatsApp thread, read their
+screenshots, and act on the website without copy/paste.
+

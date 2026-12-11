@@ -204,25 +204,104 @@ def _run_mlx_whisper(wav_path: Path, model: str, language: str | None, task: str
     return text, detected_lang, segments
 
 
-def _run_faster_whisper(wav_path: Path, model: str, language: str | None, task: str) -> tuple[str, str | None, list[dict]]:
+_FASTER_WHISPER_CACHE: dict[str, object] = {}
+_AV_PATCHED = False
+
+
+def _patch_av_compat() -> None:
+    """PyAV >= 16 removed the `metadata_errors` kwarg faster-whisper still passes."""
+    global _AV_PATCHED
+    if _AV_PATCHED:
+        return
+    try:
+        import av  # type: ignore[import-not-found]
+
+        original_open = av.open
+
+        def compat_open(*args, **kwargs):
+            kwargs.pop("metadata_errors", None)
+            return original_open(*args, **kwargs)
+
+        av.open = compat_open  # type: ignore[assignment]
+    except Exception:
+        pass
+    _AV_PATCHED = True
+
+
+def _get_faster_whisper_model(model: str):
+    _patch_av_compat()
     from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
-    with contextlib.redirect_stdout(sys.stderr):
+    cached = _FASTER_WHISPER_CACHE.get(model)
+    if cached is not None:
+        return cached
+
+    # CPU inference is dramatically faster with int8 than the float32 default.
+    try:
+        import ctranslate2  # type: ignore[import-not-found]
+
+        has_cuda = ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        has_cuda = False
+    device = "cuda" if has_cuda else "cpu"
+    compute_type = "float16" if has_cuda else "int8"
+    try:
+        fw_model = WhisperModel(model, device=device, compute_type=compute_type)
+    except Exception:
         fw_model = WhisperModel(model, device="auto", compute_type="default")
-        seg_iter, info = fw_model.transcribe(
-            str(wav_path),
-            language=language,
-            task=task,
-            condition_on_previous_text=False,
-        )
-        segments: list[dict] = []
-        texts: list[str] = []
-        for s in seg_iter:
-            t = s.text.strip()
-            if t:
-                texts.append(t)
-            segments.append({"start": round(float(s.start), 3), "end": round(float(s.end), 3), "text": t})
-    return " ".join(texts).strip(), getattr(info, "language", None), segments
+    _FASTER_WHISPER_CACHE[model] = fw_model
+    return fw_model
+
+
+def _text_quality(text: str) -> float:
+    """Rough score: real words score high, byte-level garbage scores low."""
+    if not text:
+        return -1.0
+    letters = sum(1 for ch in text if ch.isalpha())
+    ctrl = sum(1 for ch in text if ord(ch) < 32 and ch not in "\n\r\t")
+    bad = ctrl * 3 + text.count("\ufffd")
+    return (letters / (len(text) + 1.0)) - (bad / (len(text) + 1.0))
+
+
+def _run_faster_whisper(wav_path: Path, model: str, language: str | None, task: str) -> tuple[str, str | None, list[dict]]:
+    with contextlib.redirect_stdout(sys.stderr):
+        fw_model = _get_faster_whisper_model(model)
+
+        def _once(lang: str | None):
+            seg_iter, info = fw_model.transcribe(
+                str(wav_path),
+                language=lang,
+                task=task,
+                beam_size=1,
+                vad_filter=True,
+                condition_on_previous_text=False,
+            )
+            segments: list[dict] = []
+            texts: list[str] = []
+            for s in seg_iter:
+                t = s.text.strip()
+                if t:
+                    texts.append(t)
+                segments.append(
+                    {"start": round(float(s.start), 3), "end": round(float(s.end), 3), "text": t}
+                )
+            return " ".join(texts).strip(), getattr(info, "language", None), segments
+
+        text, detected, segments = _once(language)
+        # Short Urdu/Hinglish notes sometimes auto-detect into a byte-level
+        # garbage stream; retry with explicit candidates and keep the best.
+        if language is None and _text_quality(text) < 0.55:
+            best = (_text_quality(text), text, detected, segments)
+            for candidate in ("ur", "en", "hi"):
+                ctext, cdetected, csegments = _once(candidate)
+                score = _text_quality(ctext)
+                if score > best[0]:
+                    best = (score, ctext, cdetected, csegments)
+                if score > 0.65:
+                    break
+            _, text, detected, segments = best
+
+    return text, detected, segments
 
 
 def _run_openai_whisper(wav_path: Path, model: str, language: str | None, task: str) -> tuple[str, str | None, list[dict]]:
@@ -364,7 +443,8 @@ def transcribe_audio(
 
     if use_cache:
         hit = cache_store.get(audio_hash, chosen_model, language, task)
-        if hit is not None:
+        # Ignore cached byte-level garbage from earlier auto-detect failures.
+        if hit is not None and _text_quality(hit.text) >= 0.55:
             return TranscriptionResult(
                 text=hit.text,
                 language=hit.detected_language,

@@ -41,6 +41,8 @@ $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 & $VenvPy -m pip install -e $Root
 Write-Host "Installing faster-whisper for local offline transcription on Windows..."
 & $VenvPy -m pip install "faster-whisper>=1.1.0"
+Write-Host "Installing winsdk for offline image/screenshot OCR..."
+& $VenvPy -m pip install "winsdk>=1.0.0b10"
 
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     Write-Warning "ffmpeg was not found on PATH. Install it with: winget install Gyan.FFmpeg (then reopen PowerShell)."

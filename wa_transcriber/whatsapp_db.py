@@ -67,6 +67,32 @@ class VoiceMessage:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class ChatMessage:
+    message_id: int
+    wa_id: str
+    chat_id: int
+    chat_name: str
+    chat_jid: str
+    sender_name: str | None
+    sender_jid: str | None
+    direction: str
+    timestamp_unix: float
+    timestamp_local: str
+    timestamp_iso: str
+    kind: str
+    text: str
+    filename: str | None
+    mimetype: str | None
+    duration_seconds: int | None
+    file_size: int | None
+    media_path: str | None
+    downloaded: bool
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
 def default_db_path() -> Path:
     env_path = os.environ.get("WHATSAPP_DB_PATH")
     if env_path:

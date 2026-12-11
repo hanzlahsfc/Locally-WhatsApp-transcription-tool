@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .whatsapp_db import ChatSummary, VoiceMessage, WhatsAppError
+from .whatsapp_db import ChatMessage, ChatSummary, VoiceMessage, WhatsAppError
 
 
 class BridgeNotConfiguredError(WhatsAppError):
@@ -226,8 +226,187 @@ class BridgeStorage:
                 break
         return results
 
+    def _build_messages(self, store: dict) -> list[ChatMessage]:
+        chats = store.get("chats") or {}
+        contacts = store.get("contacts") or {}
+        raw_messages = dict(store.get("messages") or {})
+        for wa_id, vrec in (store.get("voice_messages") or {}).items():
+            if wa_id not in raw_messages and isinstance(vrec, dict):
+                raw_messages[wa_id] = {
+                    **vrec,
+                    "kind": "audio",
+                    "text": "",
+                    "media_path": vrec.get("audio_path"),
+                }
+        tz = _local_tz()
+        messages: list[ChatMessage] = []
+
+        for wa_id, rec in raw_messages.items():
+            if not isinstance(rec, dict):
+                continue
+            chat_jid = str(rec.get("chat_jid") or "")
+            chat_info = chats.get(chat_jid) or {}
+            chat_name = str(
+                chat_info.get("name")
+                or (contacts.get(chat_jid) or {}).get("name")
+                or chat_jid
+            )
+
+            is_from_me = bool(rec.get("is_from_me"))
+            direction = "outgoing" if is_from_me else "incoming"
+            sender_jid = str(rec["sender_jid"]) if rec.get("sender_jid") else None
+            sender_name = str(rec["sender_name"]) if rec.get("sender_name") else None
+            if not sender_name and sender_jid:
+                sender_name = (contacts.get(sender_jid) or {}).get("name")
+            if is_from_me:
+                sender_name = "Me"
+            elif not sender_name and "@g.us" not in chat_jid:
+                sender_name = chat_name or sender_jid
+
+            ts_unix = float(rec.get("timestamp_unix") or 0.0)
+            dt = datetime.fromtimestamp(ts_unix, tz=timezone.utc).astimezone(tz)
+
+            media_raw = rec.get("media_path") or rec.get("audio_path")
+            resolved: Path | None = None
+            if media_raw:
+                cand = Path(str(media_raw))
+                if not cand.is_absolute():
+                    cand = self.bridge_dir / cand
+                if cand.is_file():
+                    resolved = cand
+
+            duration = rec.get("duration_seconds")
+            messages.append(
+                ChatMessage(
+                    message_id=_deterministic_id(str(wa_id)),
+                    wa_id=str(wa_id),
+                    chat_id=_deterministic_id(f"chat:{chat_jid}"),
+                    chat_name=chat_name,
+                    chat_jid=chat_jid,
+                    sender_name=sender_name,
+                    sender_jid=sender_jid,
+                    direction=direction,
+                    timestamp_unix=ts_unix,
+                    timestamp_local=_format_local_human(dt),
+                    timestamp_iso=dt.isoformat(),
+                    kind=str(rec.get("kind") or "text"),
+                    text=str(rec.get("text") or ""),
+                    filename=rec.get("file_name") or None,
+                    mimetype=rec.get("mimetype") or None,
+                    duration_seconds=int(duration) if duration is not None else None,
+                    file_size=resolved.stat().st_size if resolved else None,
+                    media_path=str(resolved) if resolved else (str(media_raw) if media_raw else None),
+                    downloaded=bool(resolved),
+                )
+            )
+
+        messages.sort(key=lambda m: m.timestamp_unix)
+        return messages
+
+    def list_messages(
+        self,
+        person: str | None = None,
+        after: datetime | None = None,
+        before: datetime | None = None,
+        direction: str = "all",
+        kinds: list[str] | None = None,
+        limit: int | None = None,
+    ) -> list[ChatMessage]:
+        if direction not in ("all", "incoming", "outgoing"):
+            raise ValueError("direction must be 'all', 'incoming', or 'outgoing'")
+
+        store = self._load_store()
+        messages = self._build_messages(store)
+        after_ts = after.timestamp() if after is not None else None
+        before_ts = before.timestamp() if before is not None else None
+        wanted = {k.strip().lower() for k in (kinds or []) if k and k.strip()}
+
+        filtered: list[ChatMessage] = []
+        for m in messages:
+            if direction != "all" and m.direction != direction:
+                continue
+            if after_ts is not None and m.timestamp_unix < after_ts:
+                continue
+            if before_ts is not None and m.timestamp_unix > before_ts:
+                continue
+            if wanted and m.kind.lower() not in wanted:
+                continue
+            if person and not self._matches_person(m, person):
+                continue
+            filtered.append(m)
+
+        if limit is not None and limit > 0 and len(filtered) > limit:
+            filtered = filtered[-limit:]
+        return filtered
+
+    def get_message_by_id(self, message_id: int) -> ChatMessage | None:
+        store = self._load_store()
+        target = int(message_id)
+        for m in self._build_messages(store):
+            if m.message_id == target:
+                return m
+        return None
+
+    def ensure_media(self, message: ChatMessage) -> ChatMessage:
+        """Ask the running bridge to silently download the media for this message."""
+        self.last_download_error = None
+        if message.downloaded and message.media_path and Path(message.media_path).is_file():
+            return message
+
+        payload = json.dumps({"wa_id": message.wa_id}).encode("utf-8")
+        for endpoint in ("/download-media", "/download"):
+            req = urllib.request.Request(
+                f"{self.bridge_url}{endpoint}",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.URLError as exc:
+                cmd = r".\bin\wa-bridge.cmd" if os.name == "nt" else "./bin/wa-bridge"
+                self.last_download_error = (
+                    f"Bridge HTTP API at {self.bridge_url} is unreachable ({exc}). "
+                    f"Start the companion bridge with '{cmd}' so it can download this media."
+                )
+                return message
+            except Exception as exc:
+                self.last_download_error = f"Bridge download request failed: {exc}"
+                return message
+
+            if not isinstance(data, dict) or not data.get("ok"):
+                self.last_download_error = str(
+                    (data or {}).get("error") or "Unknown bridge download error."
+                )
+                # Try the next endpoint only if the route was missing.
+                if isinstance(data, dict) and "Not found" not in str(data.get("error", "")):
+                    return message
+                continue
+
+            media_path_str = data.get("media_path") or data.get("audio_path")
+            if not media_path_str:
+                self.last_download_error = "Bridge did not return a media path."
+                return message
+            resolved = Path(str(media_path_str))
+            if not resolved.is_absolute():
+                resolved = self.bridge_dir / resolved
+            if not resolved.is_file():
+                self.last_download_error = (
+                    f"Bridge reported '{resolved}' but the file does not exist on disk."
+                )
+                return message
+
+            return replace(
+                message,
+                media_path=str(resolved),
+                file_size=resolved.stat().st_size,
+                downloaded=True,
+            )
+        return message
+
     @staticmethod
-    def _matches_person(msg: VoiceMessage, person: str) -> bool:
+    def _matches_person(msg: ChatMessage | VoiceMessage, person: str) -> bool:
         q = person.strip().lower()
         if not q:
             return True
