@@ -753,6 +753,72 @@ function startHttpServer() {
         return;
       }
 
+      if (req.method === 'POST' && req.url === '/send') {
+        const body = await readJsonBody(req);
+        const text = String(body?.text || '').trim();
+        if (!text) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing text' }));
+          return;
+        }
+        let jid = body?.jid ? String(body.jid) : null;
+        if (!jid && body?.chat) {
+          const needle = String(body.chat).trim().toLowerCase();
+          const match = Object.values(stateData.chats).find(
+            (c) => String(c.name || '').toLowerCase() === needle,
+          ) || Object.values(stateData.chats).find(
+            (c) => String(c.name || '').toLowerCase().includes(needle),
+          );
+          if (match) jid = match.jid;
+        }
+        if (!jid) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Unknown chat; pass jid' }));
+          return;
+        }
+        if (!activeSock || !isConnected) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ ok: false, error: 'Bridge not connected' }));
+          return;
+        }
+        const quoteId = body?.quote_wa_id ? String(body.quote_wa_id) : null;
+        const quoted = quoteId && rawMessages[quoteId] ? rawMessages[quoteId] : undefined;
+        const sent = await activeSock.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
+        res.end(
+          JSON.stringify({ ok: true, jid, message_id: sent?.key?.id || null, quoted: quoteId || null }),
+        );
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/send-document') {
+        const body = await readJsonBody(req);
+        const filePath = String(body?.path || '');
+        const jid = String(body?.jid || '');
+        if (!filePath || !fs.existsSync(filePath)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing or unknown file path' }));
+          return;
+        }
+        if (!jid) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing jid' }));
+          return;
+        }
+        if (!activeSock || !isConnected) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ ok: false, error: 'Bridge not connected' }));
+          return;
+        }
+        const sent = await activeSock.sendMessage(jid, {
+          document: fs.readFileSync(filePath),
+          fileName: String(body?.fileName || path.basename(filePath)),
+          mimetype: String(body?.mimetype || 'application/pdf'),
+          caption: body?.caption ? String(body.caption) : undefined,
+        });
+        res.end(JSON.stringify({ ok: true, jid, message_id: sent?.key?.id || null }));
+        return;
+      }
+
       res.statusCode = 404;
       res.end(JSON.stringify({ ok: false, error: 'Not found' }));
     } catch (err) {

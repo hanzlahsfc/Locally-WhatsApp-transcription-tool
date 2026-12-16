@@ -266,14 +266,16 @@ def _text_quality(text: str) -> float:
 def _run_faster_whisper(wav_path: Path, model: str, language: str | None, task: str) -> tuple[str, str | None, list[dict]]:
     with contextlib.redirect_stdout(sys.stderr):
         fw_model = _get_faster_whisper_model(model)
+        beam_size = max(1, int(os.environ.get("WA_WHISPER_BEAM", "1") or 1))
+        use_vad = os.environ.get("WA_WHISPER_VAD", "1") != "0"
 
         def _once(lang: str | None):
             seg_iter, info = fw_model.transcribe(
                 str(wav_path),
                 language=lang,
                 task=task,
-                beam_size=1,
-                vad_filter=True,
+                beam_size=beam_size,
+                vad_filter=use_vad,
                 condition_on_previous_text=False,
             )
             segments: list[dict] = []
