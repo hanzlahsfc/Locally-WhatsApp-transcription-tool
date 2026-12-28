@@ -31,6 +31,7 @@ const AUTH_DIR = path.join(BRIDGE_DIR, 'auth');
 const MEDIA_DIR = path.join(BRIDGE_DIR, 'media');
 const STORE_PATH = path.join(BRIDGE_DIR, 'store.json');
 const RAW_MESSAGES_PATH = path.join(BRIDGE_DIR, 'raw_messages.json');
+const SENT_IDS_PATH = path.join(BRIDGE_DIR, 'bridge_sent_ids.json');
 const BRIDGE_PORT = Number(process.env.WHATSAPP_BRIDGE_PORT || 8765);
 
 if (process.argv.includes('--reset-auth')) {
@@ -50,6 +51,7 @@ const stateData = {
   messages: {},
 };
 let rawMessages = {};
+let sentIds = {};
 
 function loadPersistedState() {
   try {
@@ -75,6 +77,33 @@ function loadPersistedState() {
     }
   } catch (err) {
     console.error(`[bridge] Warning: failed to read raw_messages.json: ${err.message}`);
+  }
+
+  try {
+    if (fs.existsSync(SENT_IDS_PATH)) {
+      const parsedSent = JSON.parse(fs.readFileSync(SENT_IDS_PATH, 'utf8'));
+      if (parsedSent && typeof parsedSent === 'object') {
+        sentIds = parsedSent;
+      }
+    }
+  } catch (err) {
+    console.error(`[bridge] Warning: failed to read bridge_sent_ids.json: ${err.message}`);
+  }
+}
+
+function markSentByBridge(sent) {
+  const id = sent?.key?.id;
+  if (!id) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  sentIds[String(id)] = nowSec;
+  const cutoff = nowSec - 7 * 24 * 3600;
+  for (const [k, v] of Object.entries(sentIds)) {
+    if (!v || v < cutoff) delete sentIds[k];
+  }
+  try {
+    atomicWriteFile(SENT_IDS_PATH, JSON.stringify(sentIds));
+  } catch (err) {
+    console.error(`[bridge] Failed to save sent ids: ${err.message}`);
   }
 }
 
@@ -709,6 +738,7 @@ function startHttpServer() {
 
         rows.sort((a, b) => (a.timestamp_unix || 0) - (b.timestamp_unix || 0));
         if (rows.length > limit) rows = rows.slice(-limit);
+        rows = rows.map((r) => ({ ...r, bridge_sent: Boolean(sentIds[r.wa_id]) }));
 
         res.end(JSON.stringify({ ok: true, count: rows.length, messages: rows }));
         return;
@@ -784,9 +814,39 @@ function startHttpServer() {
         const quoteId = body?.quote_wa_id ? String(body.quote_wa_id) : null;
         const quoted = quoteId && rawMessages[quoteId] ? rawMessages[quoteId] : undefined;
         const sent = await activeSock.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
+        markSentByBridge(sent);
         res.end(
           JSON.stringify({ ok: true, jid, message_id: sent?.key?.id || null, quoted: quoteId || null }),
         );
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/send-image') {
+        const body = await readJsonBody(req);
+        const filePath = String(body?.path || '');
+        const jid = String(body?.jid || '');
+        if (!filePath || !fs.existsSync(filePath)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing or unknown file path' }));
+          return;
+        }
+        if (!jid) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing jid' }));
+          return;
+        }
+        if (!activeSock || !isConnected) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ ok: false, error: 'Bridge not connected' }));
+          return;
+        }
+        const sent = await activeSock.sendMessage(jid, {
+          image: fs.readFileSync(filePath),
+          mimetype: String(body?.mimetype || 'image/png'),
+          caption: body?.caption ? String(body.caption) : undefined,
+        });
+        markSentByBridge(sent);
+        res.end(JSON.stringify({ ok: true, jid, message_id: sent?.key?.id || null }));
         return;
       }
 
@@ -815,7 +875,56 @@ function startHttpServer() {
           mimetype: String(body?.mimetype || 'application/pdf'),
           caption: body?.caption ? String(body.caption) : undefined,
         });
+        markSentByBridge(sent);
         res.end(JSON.stringify({ ok: true, jid, message_id: sent?.key?.id || null }));
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/react') {
+        const body = await readJsonBody(req);
+        const jid = String(body?.jid || '');
+        const waId = String(body?.wa_id || body?.message_id || '');
+        const emoji = String(body?.emoji || body?.text || '👍');
+        if (!jid || !waId) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing jid or wa_id' }));
+          return;
+        }
+        if (!activeSock || !isConnected) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ ok: false, error: 'Bridge not connected' }));
+          return;
+        }
+        const raw = rawMessages[waId];
+        const key = raw?.key
+          ? { ...raw.key, remoteJid: jid, id: waId }
+          : { remoteJid: jid, id: waId, fromMe: body?.from_me !== undefined ? Boolean(body.from_me) : true };
+        if (body?.from_me !== undefined) key.fromMe = Boolean(body.from_me);
+        const sent = await activeSock.sendMessage(jid, { react: { text: emoji, key } });
+        res.end(JSON.stringify({ ok: true, jid, wa_id: waId, emoji, message_id: sent?.key?.id || null }));
+        return;
+      }
+
+      if (req.method === 'POST' && (req.url === '/delete' || req.url === '/revoke')) {
+        const body = await readJsonBody(req);
+        const jid = String(body?.jid || '');
+        const waId = String(body?.wa_id || body?.message_id || '');
+        if (!jid || !waId) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Missing jid or wa_id' }));
+          return;
+        }
+        if (!activeSock || !isConnected) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ ok: false, error: 'Bridge not connected' }));
+          return;
+        }
+        const rawMsg = rawMessages[waId];
+        const key = rawMsg?.key
+          ? { ...rawMsg.key, remoteJid: jid, id: waId, fromMe: true }
+          : { remoteJid: jid, id: waId, fromMe: true };
+        await activeSock.sendMessage(jid, { delete: key });
+        res.end(JSON.stringify({ ok: true, jid, wa_id: waId, deleted: true }));
         return;
       }
 
