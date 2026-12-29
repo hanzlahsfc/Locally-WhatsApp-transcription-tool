@@ -1,6 +1,6 @@
 # WhatsApp Voice Message Transcriber (macOS & Windows)
 
-A **free, 100% offline transcription** tool for **macOS** and **Windows** that lets your AI model look up WhatsApp chats/groups (e.g., *"in the Zoujj group, find all voice messages today and transcribe them"*) and transcribe voice notes into text — **with zero audio playback**.
+A **free, 100% offline transcription** tool for **macOS** and **Windows** that lets your AI model look up WhatsApp chats/groups (e.g., *"in the Project Team group, find all voice messages today and transcribe them"*) and transcribe voice notes into text — **with zero audio playback**.
 
 It provides:
 - An **MCP Server** (`bin/wa-transcribe-mcp` on Mac, `bin\wa-transcribe-mcp.cmd` on Windows) so AI assistants (Antigravity, Claude Desktop, Cursor, etc.) can search chats, groups, timestamps, and transcribe voice notes on demand.
@@ -92,7 +92,7 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 ```
 
 ### Example Prompts for Your AI Model
-- *"In the Zoujj group, find all voice messages from today and transcribe them in Hinglish."*
+- *"In the Project Team group, find all voice messages from today and transcribe them in Hinglish."*
 - *"Transcribe the voice message Ali sent me around 3:15 PM today."*
 - *"Translate the Urdu voice message from 2026-12-04 22:12 into English."*
 
@@ -103,8 +103,8 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 ### macOS
 ```bash
 ./bin/wa-transcribe doctor
-./bin/wa-transcribe chats --query "Zoujj"
-./bin/wa-transcribe find --person "Zoujj" --after "today 00:00"
+./bin/wa-transcribe chats --query "Project Team"
+./bin/wa-transcribe find --person "Project Team" --after "today 00:00"
 ./bin/wa-transcribe transcribe --person "Ali" --timestamp "today 3:15pm"
 ./bin/wa-transcribe transcribe --message-id 42 --language ur --json
 ```
@@ -112,15 +112,15 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 ### Windows (PowerShell / CMD)
 ```powershell
 .\bin\wa-transcribe.cmd doctor
-.\bin\wa-transcribe.cmd chats --query "Zoujj"
-.\bin\wa-transcribe.cmd find --person "Zoujj" --after "today 00:00"
+.\bin\wa-transcribe.cmd chats --query "Project Team"
+.\bin\wa-transcribe.cmd find --person "Project Team" --after "today 00:00"
 .\bin\wa-transcribe.cmd transcribe --person "Ali" --timestamp "today 3:15pm"
 .\bin\wa-transcribe.cmd transcribe --message-id 12345678 --language ur --json
 ```
 
 ---
 
-## 6. Text + Images → One Agent Prompt (extended build)
+## 5. Text + Images → One Agent Prompt (extended build)
 
 Besides voice notes, this build indexes **text messages** and **images** from the
 linked WhatsApp account, and can turn any time window into a single prompt
@@ -129,7 +129,7 @@ website").
 
 ### Read the whole thread (text, images, voice)
 ```powershell
-.\bin\wa-transcribe.cmd messages --person "Zoujj" --after "today 00:00"
+.\bin\wa-transcribe.cmd messages --person "Project Team" --after "today 00:00"
 .\bin\wa-transcribe.cmd messages --person "Client Name" --kinds text,image --limit 50
 ```
 
@@ -145,7 +145,7 @@ OpenAI-compatible vision endpoint and pass `--prefer-vision`.
 
 ### Build the prompt
 ```powershell
-.\bin\wa-transcribe.cmd digest --person "Zoujj" --after "2026-12-10 00:00" `
+.\bin\wa-transcribe.cmd digest --person "Project Team" --after "2026-12-10 00:00" `
   --goal "Fix the website issues the client reported" `
   --out "C:\Users\You\Desktop\client-requests.md"
 ```
