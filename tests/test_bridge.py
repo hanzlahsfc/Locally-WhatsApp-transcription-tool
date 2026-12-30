@@ -24,17 +24,17 @@ MCP_BIN = PROJECT_ROOT / "bin" / "wa-transcribe-mcp"
 def create_mock_bridge_store(bridge_dir: Path, downloaded_audio_path: Path) -> Path:
     bridge_dir.mkdir(parents=True, exist_ok=True)
     tz = timezone(timedelta(hours=5))
-    t_zoujj_1 = datetime(2026, 12, 4, 22, 12, 19, tzinfo=tz).timestamp()
-    t_zoujj_2 = datetime(2026, 12, 4, 22, 14, 43, tzinfo=tz).timestamp()
+    t_team_1 = datetime(2026, 12, 4, 22, 12, 0, tzinfo=tz).timestamp()
+    t_team_2 = datetime(2026, 12, 4, 22, 15, 0, tzinfo=tz).timestamp()
     t_ali_out = datetime(2026, 12, 4, 15, 0, 0, tzinfo=tz).timestamp()
 
     store = {
         "updated_at": "2026-12-04T22:15:00Z",
         "chats": {
-            "120363412339152216@g.us": {
-                "jid": "120363412339152216@g.us",
-                "name": "ZOUJJ website",
-                "last_ts": t_zoujj_2,
+            "120363000000000001@g.us": {
+                "jid": "120363000000000001@g.us",
+                "name": "Project Team",
+                "last_ts": t_team_2,
             },
             "15551234567@s.whatsapp.net": {
                 "jid": "15551234567@s.whatsapp.net",
@@ -43,28 +43,28 @@ def create_mock_bridge_store(bridge_dir: Path, downloaded_audio_path: Path) -> P
             },
         },
         "contacts": {
-            "222874677862417@lid": {"jid": "222874677862417@lid", "name": "Tariq"},
+            "100000000000001@lid": {"jid": "100000000000001@lid", "name": "Sam"},
         },
         "voice_messages": {
-            "WA_MSG_ZOUJJ_1": {
-                "wa_id": "WA_MSG_ZOUJJ_1",
-                "chat_jid": "120363412339152216@g.us",
-                "sender_jid": "222874677862417@lid",
-                "sender_name": "Tariq",
+            "WA_MSG_TEAM_1": {
+                "wa_id": "WA_MSG_TEAM_1",
+                "chat_jid": "120363000000000001@g.us",
+                "sender_jid": "100000000000001@lid",
+                "sender_name": "Sam",
                 "is_from_me": False,
-                "timestamp_unix": t_zoujj_1,
+                "timestamp_unix": t_team_1,
                 "duration_seconds": 51,
                 "mimetype": "audio/ogg; codecs=opus",
                 "ptt": True,
                 "audio_path": str(downloaded_audio_path),
             },
-            "WA_MSG_ZOUJJ_2": {
-                "wa_id": "WA_MSG_ZOUJJ_2",
-                "chat_jid": "120363412339152216@g.us",
-                "sender_jid": "75532100214952@lid",
+            "WA_MSG_TEAM_2": {
+                "wa_id": "WA_MSG_TEAM_2",
+                "chat_jid": "120363000000000001@g.us",
+                "sender_jid": "100000000000002@lid",
                 "sender_name": None,
                 "is_from_me": False,
-                "timestamp_unix": t_zoujj_2,
+                "timestamp_unix": t_team_2,
                 "duration_seconds": 86,
                 "mimetype": "audio/ogg; codecs=opus",
                 "ptt": True,
@@ -103,7 +103,7 @@ class BridgeStorageTests(unittest.TestCase):
             media_dir = bridge_dir / "media"
             media_dir.mkdir(parents=True, exist_ok=True)
 
-            sample_1 = synthesize_test_audio(media_dir, name="WA_MSG_ZOUJJ_1")
+            sample_1 = synthesize_test_audio(media_dir, name="WA_MSG_TEAM_1")
             ondemand_audio = synthesize_test_audio(tmp_path, name="downloaded_on_demand")
             create_mock_bridge_store(bridge_dir, sample_1)
 
@@ -153,22 +153,22 @@ class BridgeStorageTests(unittest.TestCase):
 
             try:
                 storage = BridgeStorage(bridge_dir=bridge_dir, bridge_url=f"http://127.0.0.1:{port}")
-                chats = storage.list_chats(query="Zoujj")
+                chats = storage.list_chats(query="Project")
                 self.assertEqual(len(chats), 1)
-                self.assertEqual(chats[0].name, "ZOUJJ website")
+                self.assertEqual(chats[0].name, "Project Team")
                 self.assertEqual(chats[0].voice_message_count, 2)
 
-                # On-demand download triggered automatically for WA_MSG_ZOUJJ_2 (22:14:43 PKT)
+                # On-demand download triggered automatically for WA_MSG_TEAM_2
                 tr = service.transcribe_voice_message(
-                    person="Zoujj",
-                    timestamp="2026-12-04 22:14:43+05:00",
+                    person="Project Team",
+                    timestamp="2026-12-04 22:15:00+05:00",
                     tolerance_minutes=1,
                     backend="mock",
                     bridge_dir=bridge_dir,
                 )
                 self.assertEqual(tr["status"], "ok")
                 self.assertIn("[mock transcribe", tr["text"])
-                self.assertEqual(downloaded_requests, ["WA_MSG_ZOUJJ_2"])
+                self.assertEqual(downloaded_requests, ["WA_MSG_TEAM_2"])
 
                 doc = service.doctor(bridge_dir=bridge_dir)
                 self.assertEqual(doc["storage_mode"], "bridge")
@@ -184,14 +184,14 @@ class BridgeStorageTests(unittest.TestCase):
                 env["WA_TRANSCRIBER_BACKEND"] = "mock"
 
                 cli_chats = subprocess.run(
-                    [str(CLI_BIN), "chats", "--query", "Zoujj", "--json"],
+                    [str(CLI_BIN), "chats", "--query", "Project", "--json"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
                     env=env,
                     check=True,
                 )
-                self.assertEqual(json.loads(cli_chats.stdout)["chats"][0]["name"], "ZOUJJ website")
+                self.assertEqual(json.loads(cli_chats.stdout)["chats"][0]["name"], "Project Team")
 
                 requests = [
                     {
@@ -207,7 +207,7 @@ class BridgeStorageTests(unittest.TestCase):
                         "method": "tools/call",
                         "params": {
                             "name": "find_voice_messages",
-                            "arguments": {"person": "Zoujj", "direction": "incoming"},
+                            "arguments": {"person": "Project Team", "direction": "incoming"},
                         },
                     },
                 ]

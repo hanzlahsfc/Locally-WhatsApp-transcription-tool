@@ -30,6 +30,8 @@ class MCPAndCLITests(unittest.TestCase):
         env["WHATSAPP_MEDIA_ROOT"] = str(media_root)
         env["WA_TRANSCRIBER_CACHE_DIR"] = str(tmp_path / "cache")
         env["WA_TRANSCRIBER_BACKEND"] = "mock"
+        # Fixture timestamps are stored in UTC+5; pin TZ so lookups match on any host.
+        env["TZ"] = "Asia/Karachi"
         return env, db_path
 
     def test_mcp_stdio_roundtrip(self) -> None:
@@ -93,7 +95,15 @@ class MCPAndCLITests(unittest.TestCase):
             tool_names = {t["name"] for t in by_id[2]["result"]["tools"]}
             self.assertEqual(
                 tool_names,
-                {"list_chats", "find_voice_messages", "transcribe_voice_message", "check_setup"},
+                {
+                    "list_chats",
+                    "find_voice_messages",
+                    "transcribe_voice_message",
+                    "list_messages",
+                    "read_image",
+                    "build_prompt",
+                    "check_setup",
+                },
             )
 
             setup_payload = json.loads(by_id[3]["result"]["content"][0]["text"])
