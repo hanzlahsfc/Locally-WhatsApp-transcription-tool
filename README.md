@@ -1,73 +1,135 @@
-# WhatsApp Voice Message Transcriber (macOS & Windows)
+# WhatsApp Voice Transcriber
 
-A **free, 100% offline transcription** tool for **macOS** and **Windows** that lets your AI model look up WhatsApp chats/groups (e.g., *"in the Project Team group, find all voice messages today and transcribe them"*) and transcribe voice notes into text — **with zero audio playback**.
+Offline CLI and MCP server that finds WhatsApp voice notes on macOS and Windows and transcribes them locally with Whisper.
 
-It provides:
-- An **MCP Server** (`bin/wa-transcribe-mcp` on Mac, `bin\wa-transcribe-mcp.cmd` on Windows) so AI assistants (Antigravity, Claude Desktop, Cursor, etc.) can search chats, groups, timestamps, and transcribe voice notes on demand.
-- A **CLI** (`bin/wa-transcribe` on Mac, `bin\wa-transcribe.cmd` on Windows) for terminal usage and scripts.
-- A **Zero-CGO Companion Bridge** (`bin\wa-bridge.cmd`) for Windows (optional on Mac) so Windows users with the encrypted WebView2 WhatsApp Desktop build get **full macOS parity**: group/contact names, timestamps, and automatic silent voice-note download.
+![CLI listing chats, finding a voice message, and transcribing a sample audio file](docs/cli-session.png)
 
----
+The capture above uses temporary fixture chats and a short sample audio file. Names and numbers in the fixtures are placeholders.
 
-## macOS vs. Windows Support
+The tool reads local WhatsApp storage, looks up chats by name, phone number, or time, and writes transcripts without playing the audio. An MCP server exposes the same lookup and transcription tools to assistants such as Claude Desktop and Cursor.
 
-| Feature | macOS (Apple Silicon / Intel) | Windows 10 / 11 (Full Parity via Bridge) |
-| :--- | :--- | :--- |
-| **Local WhatsApp source** | Reads macOS WhatsApp Desktop's unencrypted `ChatStorage.sqlite` + `.opus` media directly | Built-in **Companion Bridge** (`.\bin\wa-bridge.cmd`, pure Node.js — no C++/MinGW compiler) links once via QR code |
-| **Lookup by** | Contact/group name, phone number, direction, and timestamp | Contact/group name, phone number, direction, and timestamp |
-| **Voice download** | Automatic via WhatsApp Desktop | Automatic & silent on demand (no playback or manual Save As needed) |
-| **Whisper engine** | `mlx-whisper` (Apple Metal GPU) / `faster-whisper` (Intel) | `faster-whisper` (`turbo` model, local CPU or NVIDIA CUDA GPU) |
+## Features
 
-*(Optional Windows fallback: if you prefer not to link a companion device, `--transfers-dir` / `WHATSAPP_TRANSFERS_DIR` can scan an exported audio folder or legacy `shared\transfers` directory, and `--audio-file` works everywhere.)*
+- Find chats and voice messages by contact or group name, phone number, direction, and timestamp
+- Transcribe a voice note, a time window, or every note in a chat, with a local transcript cache
+- Translate speech to English with Whisper's `translate` task
+- Run from the terminal (`wa-transcribe`) or as an MCP stdio server (`wa-transcribe-mcp`)
+- Transcribe a standalone `.opus`, `.ogg`, `.m4a`, or `.wav` file with `--audio-file`
+- On macOS, read WhatsApp Desktop's `ChatStorage.sqlite` and downloaded `.opus` media
+- On Windows, link a companion bridge once by QR code so group names, timestamps, and voice notes sync locally
+- With the companion bridge: list text, image, and voice messages; extract image text; and compile a chat window into one markdown digest
 
----
+## Tech stack
 
-## 1. Quick Setup
+| Layer | Technology |
+| :--- | :--- |
+| CLI and MCP server | Python 3.10+ |
+| Speech-to-text | `mlx-whisper` on Apple Silicon, `faster-whisper` on Intel Macs and Windows; optional `openai-whisper` or `whisper-cpp` |
+| Audio decode | ffmpeg (16 kHz mono WAV, no playback) |
+| macOS storage | WhatsApp Desktop `ChatStorage.sqlite` |
+| Windows / optional Mac bridge | Node.js, `@whiskeysockets/baileys`, local HTTP API on `127.0.0.1` |
+| Image text | Windows.Media.Ocr via `winsdk`; optional OpenAI-compatible vision endpoint |
+
+## Quick setup
 
 ### macOS
+
 ```bash
 git clone https://github.com/hanzlahsfc/Locally-WhatsApp-transcription-tool.git
 cd Locally-WhatsApp-transcription-tool
-brew install ffmpeg   # if not already installed
+brew install ffmpeg
 ./setup.sh
 ```
 
-### Windows (PowerShell)
-Requires Python 3.10+, Node.js LTS (for the companion bridge), and `ffmpeg`:
+`setup.sh` creates `.venv`, installs the package, and installs `mlx-whisper` on Apple Silicon or `faster-whisper` on Intel.
+
+WhatsApp Desktop stores data under `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/`. If `doctor` reports `permission_denied`, grant Full Disk Access to the terminal or MCP host app, then reopen it. Enable **WhatsApp Desktop → Settings → Storage and Data → Auto-Download → Audio** so voice notes are saved without playing them.
+
+### Windows
+
+Python 3.10+, Node.js LTS, and ffmpeg are required.
+
 ```powershell
 git clone https://github.com/hanzlahsfc/Locally-WhatsApp-transcription-tool.git
 cd Locally-WhatsApp-transcription-tool
 winget install Python.Python.3.12 Gyan.FFmpeg OpenJS.NodeJS.LTS
 .\setup.ps1
 ```
-*(If PowerShell blocks script execution, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` first.)*
 
-Then link your WhatsApp once (keep this terminal open whenever you want new voice notes downloaded automatically):
+If PowerShell blocks scripts, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` first.
+
+Then link WhatsApp once. Keep this terminal open while you want new voice notes downloaded:
+
 ```powershell
 .\bin\wa-bridge.cmd
 ```
-Scan the QR code in **WhatsApp on your phone → Linked Devices → Link a Device**. Your chats, group names, and voice notes will sync automatically into `%LOCALAPPDATA%\whatsapp-voice-transcriber\bridge\`.
 
----
+Scan the QR code in **WhatsApp on your phone → Linked Devices → Link a Device**. Chat metadata and media are stored under `%LOCALAPPDATA%\whatsapp-voice-transcriber\bridge\`.
 
-## 2. Permissions & Auto-Download (macOS)
+Optional fallback without the bridge: `--transfers-dir` or `WHATSAPP_TRANSFERS_DIR` can scan an exported audio folder or the legacy `shared\transfers` directory. `--audio-file` works on both platforms.
 
-### macOS: Grant Full Disk Access (One-Time)
-macOS protects `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/`. If `doctor` reports `permission_denied`:
-1. Open **System Settings → Privacy & Security → Full Disk Access**.
-2. Click **`+`** and add **Antigravity** (and **Terminal** if using the CLI), then toggle it **On**.
-3. Quit and reopen the app.
+## Configuration
 
-### macOS Auto-Download Audio
-In **WhatsApp Desktop → Settings → Storage and Data → Auto-Download**, enable **Audio** so incoming voice notes save to disk automatically without playing them.
+Copy [`.env.example`](.env.example) and export the variables you need. The CLI, MCP server, and bridge read the process environment.
 
----
+```bash
+cp .env.example .env
+set -a && source .env && set +a
+```
 
-## 3. Connect to Your AI Model (MCP Configuration)
+| Variable | Purpose |
+| :--- | :--- |
+| `WHATSAPP_DB_PATH` / `WHATSAPP_MEDIA_ROOT` | Override the macOS WhatsApp database and media folder |
+| `WHATSAPP_BRIDGE_DIR` / `WHATSAPP_BRIDGE_URL` / `WHATSAPP_BRIDGE_PORT` | Companion bridge data directory and local API |
+| `WHATSAPP_TRANSFERS_DIR` | Windows transfers folder or exported audio directory |
+| `WA_TRANSCRIBER_CACHE_DIR` | Transcript cache location |
+| `WA_TRANSCRIBER_BACKEND` / `WA_TRANSCRIBER_MODEL` | Whisper backend and model |
+| `WA_WHISPER_BEAM` / `WA_WHISPER_VAD` | faster-whisper beam size and voice-activity detection |
+| `WHISPER_CPP_MODEL` | Path to a whisper.cpp ggml model |
+| `VISION_API_BASE` / `VISION_API_KEY` / `VISION_MODEL` | Optional vision endpoint for image text |
+| `WA_BRIDGE_LOG_LEVEL` | Bridge logger level (`silent` by default) |
 
-Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_config.json` or `C:\Users\<You>\.gemini\config\mcp_config.json`; Claude Desktop: `claude_desktop_config.json`; Cursor: `mcp.json`):
+Do not commit `.env`, bridge auth files, chat databases, or downloaded media.
 
-### macOS
+## CLI
+
+macOS:
+
+```bash
+./bin/wa-transcribe doctor
+./bin/wa-transcribe chats --query "Project Team"
+./bin/wa-transcribe find --person "Project Team" --after "today 00:00"
+./bin/wa-transcribe transcribe --person "Ali" --timestamp "today 3:15pm"
+./bin/wa-transcribe transcribe --message-id 42 --language ur --json
+./bin/wa-transcribe transcribe --audio-file ./note.opus --task translate
+```
+
+Windows:
+
+```powershell
+.\bin\wa-transcribe.cmd doctor
+.\bin\wa-transcribe.cmd chats --query "Project Team"
+.\bin\wa-transcribe.cmd find --person "Project Team" --after "today 00:00"
+.\bin\wa-transcribe.cmd transcribe --person "Ali" --timestamp "today 3:15pm"
+```
+
+Bridge-backed commands (`messages`, `read-image`, `digest`, and `transcribe-all`) need a linked companion bridge:
+
+```powershell
+.\bin\wa-transcribe.cmd messages --person "Project Team" --after "today 00:00"
+.\bin\wa-transcribe.cmd read-image --person "Project Team" --timestamp "today 2:10pm"
+.\bin\wa-transcribe.cmd transcribe-all --person "Project Team" --after "today 00:00"
+.\bin\wa-transcribe.cmd digest --person "Project Team" --after "today 00:00" --goal "Summarize the requests" --out .\thread-digest.md
+```
+
+`digest` writes text messages, local voice transcripts, and image OCR text in chronological order.
+
+## MCP server
+
+Add the server to your MCP client config (Claude Desktop `claude_desktop_config.json`, Cursor `mcp.json`, or equivalent).
+
+macOS:
+
 ```json
 {
   "mcpServers": {
@@ -79,7 +141,8 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 }
 ```
 
-### Windows
+Windows:
+
 ```json
 {
   "mcpServers": {
@@ -91,74 +154,20 @@ Add the entry below to your MCP config (Antigravity: `~/.gemini/config/mcp_confi
 }
 ```
 
-### Example Prompts for Your AI Model
-- *"In the Project Team group, find all voice messages from today and transcribe them in Hinglish."*
-- *"Transcribe the voice message Ali sent me around 3:15 PM today."*
-- *"Translate the Urdu voice message from 2026-12-04 22:12 into English."*
+Tools: `check_setup`, `list_chats`, `find_voice_messages`, `transcribe_voice_message`, `list_messages`, `read_image`, `build_prompt`.
 
----
+Example prompts:
 
-## 4. CLI Examples
+- "In the Project Team group, find all voice messages from today and transcribe them."
+- "Transcribe the voice message Ali sent around 3:15 PM today."
+- "Translate the voice message from 2026-12-04 22:12 into English."
 
-### macOS
+## Tests
+
+ffmpeg must be on `PATH`. From the repo root:
+
 ```bash
-./bin/wa-transcribe doctor
-./bin/wa-transcribe chats --query "Project Team"
-./bin/wa-transcribe find --person "Project Team" --after "today 00:00"
-./bin/wa-transcribe transcribe --person "Ali" --timestamp "today 3:15pm"
-./bin/wa-transcribe transcribe --message-id 42 --language ur --json
+python3 -m unittest discover -s tests -v
 ```
 
-### Windows (PowerShell / CMD)
-```powershell
-.\bin\wa-transcribe.cmd doctor
-.\bin\wa-transcribe.cmd chats --query "Project Team"
-.\bin\wa-transcribe.cmd find --person "Project Team" --after "today 00:00"
-.\bin\wa-transcribe.cmd transcribe --person "Ali" --timestamp "today 3:15pm"
-.\bin\wa-transcribe.cmd transcribe --message-id 12345678 --language ur --json
-```
-
----
-
-## 5. Text + Images → One Agent Prompt (extended build)
-
-Besides voice notes, this build indexes **text messages** and **images** from the
-linked WhatsApp account, and can turn any time window into a single prompt
-document for an AI agent (e.g. "apply everything the client asked for on the
-website").
-
-### Read the whole thread (text, images, voice)
-```powershell
-.\bin\wa-transcribe.cmd messages --person "Project Team" --after "today 00:00"
-.\bin\wa-transcribe.cmd messages --person "Client Name" --kinds text,image --limit 50
-```
-
-### Extract the text from an image / screenshot (offline OCR)
-```powershell
-.\bin\wa-transcribe.cmd read-image --person "Client Name" --timestamp "today 2:10pm"
-.\bin\wa-transcribe.cmd read-image --message-id 12345678
-```
-Uses **Windows.Media.Ocr** (via `winsdk`, installed by `setup.ps1`). If your Windows
-build has no OCR language pack, add one in *Settings → Time & language → Language &
-region*, or point `VISION_API_BASE` / `VISION_API_KEY` / `VISION_MODEL` at any
-OpenAI-compatible vision endpoint and pass `--prefer-vision`.
-
-### Build the prompt
-```powershell
-.\bin\wa-transcribe.cmd digest --person "Project Team" --after "2026-12-10 00:00" `
-  --goal "Fix the website issues the client reported" `
-  --out "C:\Users\You\Desktop\client-requests.md"
-```
-The digest contains, in chronological order:
-- text messages verbatim,
-- voice notes transcribed locally (cached by audio hash),
-- image captions plus OCR text of every screenshot,
-- a header with the chat, window, counts, and the stated goal.
-
-Drop that file into your AI coding agent as the task brief.
-
-### MCP tools added in this build
-`list_messages`, `read_image`, `build_prompt` — the same three capabilities, so
-an MCP-connected assistant can pull a client's WhatsApp thread, read their
-screenshots, and act on the website without copy/paste.
-
+The suite builds temporary WhatsApp fixtures and uses a mock Whisper backend, so it does not need a linked WhatsApp account or a downloaded model.

@@ -8,9 +8,28 @@ __pycache__/
 build/
 dist/
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local secrets and machine-specific config
+.env
+.env.*
+!.env.example
+
+# WhatsApp databases, media, and runtime caches
 *.sqlite
 *.db
 *.opus
 *.ogg
 *.wav
 *.m4a
+*.aac
+*.mp3
+
+# Companion-bridge session and index files, if pointed at the repo
+auth/
+store.json
+raw_messages.json
+bridge_sent_ids.json
+qr.txt
